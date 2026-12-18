@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "maxWorkers": 6,
+  "marginPerWorker": 10,
+  "perProvider": {
+    "codex": 3,
+    "claude": 3
+  },
+  "hosts": {
+    "local": {
+      "maxWorkers": 2
+    },
+    "REPLACE-WITH-PAIRED-ID": {
+      "maxWorkers": 2,
+      "providers": [
+        "codex"
+      ]
+    },
+    "REPLACE-WITH-SECOND-ID": {
+      "maxWorkers": 2,
+      "providers": [
+        "codex",
+        "claude"
+      ]
+    }
+  }
+}
