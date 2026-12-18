@@ -1,101 +1,116 @@
-# Orca Swarm
+# ![Orca Swarm](assets/orca-swarm.webp)
 
-**Reparteix una feina entre agents de Codex i Claude Code dins d’Orca i comprova que els canvis funcionen junts.** El coordinador decideix quantes tasques poden avançar alhora, assigna els fitxers, segueix els bloquejos i demana una revisió independent abans de donar el resultat per bo.
+**Orca Swarm coordinates Codex and Claude Code inside Orca.** Give it a task that can be split into independent pieces. It assigns each piece to an agent, checks available quota, and asks a separate reviewer to test the combined changes.
 
-> `$orca-swarm implementa els importadors CSV i JSON amb un màxim de quatre programadors. Comprova que tots dos generen els mateixos registres i que els imports es conserven al cèntim.`
+> $orca-swarm Build CSV and JSON importers with up to four coding agents. Both importers must produce identical records and preserve amounts down to the cent.
 
-En aquest exemple, **quatre és el límit**. Si només hi ha dues peces independents, el coordinador pot començar amb dos programadors. Si les dues implementacions depenen d’un canvi al mateix fitxer, primer resol la part comuna.
+Four is a ceiling. In this example, two agents can build the importers in parallel. If both need to change the same record type, the coordinator settles that interface first. A reviewer then checks both implementations together, including cases where a rounding error could slip past either importer’s own tests.
 
-## Quan convé cada opció?
+[Compare the tools](#which-tool-should-i-use) · [Install](#installation) · [Try it](#example-prompts) · [Configure limits](#capacity-and-remote-hosts) · [Operator guide](SKILL.md)
 
-| | Orchestration d’Orca | Orca Swarm · aquesta skill | Swarm d’Antigravity |
+## Which tool should I use?
+
+**Orca Orchestration** provides the commands for assigning work and exchanging messages. **Orca Swarm** uses those commands and adds a process for choosing a team, tracking decisions and verifying the result. **Antigravity Swarm** runs a team inside Antigravity and gives you a shared conversation board.
+
+| | Orca Orchestration | Orca Swarm | Antigravity Swarm |
 |---|---|---|---|
-| **Quan la triaria** | Encarregar una tasca a un agent concret, coordinar dependències o enviar un missatge. | Repartir una implementació entre proveïdors, controlar la concurrència i validar el resultat integrat. | Treballar amb un equip dins d’Antigravity i seguir la conversa al seu tauler. |
-| **Qui coordina** | El xat que dirigeix l’execució defineix tasques, responsables i condicions. | El xat aplica un procediment comú sobre les ordres natives d’Orca. També integra els canvis i repeteix les proves. | El xat principal distribueix la feina i delega l’execució tècnica. |
-| **Models** | Es poden especificar agent, model i esforç en cada encàrrec compatible. | Selecció segons el rol, els models disponibles i el marge de quota de Codex i Claude Code. | Per defecte els agents hereten el model del xat. Es pot demanar un altre model disponible al selector. |
-| **Quants agents** | El coordinador decideix quins agents inicia. | El límit combina peces independents, feina en curs, quota i màxims per equip i proveïdor. | El coordinador forma l’equip segons la tasca i pot crear grups d’agents. |
-| **Comunicació** | Bústies, preguntes, respostes, grups i missatges directes. | Usa la missatgeria d’Orca. El coordinador manté un tauler privat de l’execució, comparteix decisions i conserva els rebuts. | Els agents es mencionen en un tauler comú visible des de la interfície i la CLI. |
-| **Bloquejos** | Orca supervisa els agents i comunica incidències de l’execució. | Un temporitzador local detecta esperes circulars, inactivitat i terminis vençuts. Consulta l’estat d’Orca quan cal. | L’agent monitor intervé si tot l’equip queda inactiu abans d’acabar. |
-| **Màquines** | Permet dirigir encàrrecs a servidors aparellats amb Orca. | Distribueix peces entre els equips autoritzats que tenen el projecte preparat. | Funciona dins dels entorns d’Antigravity, inclosos els seus agents remots. |
-| **Revisió** | El coordinador pot definir revisions i condicions d’aprovació. | Un agent diferent revisa el conjunt. L’empremta SHA-256 vincula el veredicte al commit de base i als canvis que s’han provat. | El verificador revisa els canvis, executa les proves i comunica els problemes als autors. |
-| **Consum** | La informació disponible depén de l’agent i del sistema d’execució. | Compta els tokens observats per tasca, agent i proveïdor. Indica si el recompte és parcial o desconegut. | Cada agent consumeix quota mentre treballa. Els agents en espera al tauler dormen. |
+| Best fit | Send a message, assign a specific worker or build your own workflow. | Split a change across providers and test the pieces together. | Follow and coordinate a team in Antigravity’s shared board. |
+| Team size | The coordinator decides which workers to start. | Independent tasks, available quota, active reservations and configured limits determine how many start. | The lead agent assembles the team and can create groups. |
+| Models | Choose an agent, model and effort level for each supported assignment. | Match roles to available Codex and Claude Code models and their remaining quota. | Workers inherit the chat model by default. You can request another available model. |
+| Communication | Use mailboxes, questions, direct replies and group messages. | The coordinator sends decisions through Orca and keeps a Markdown board with delivery receipts. | Agents can mention each other on a shared board visible in the UI and CLI. |
+| Blockers | Orca tracks worker activity and reports problems. | A local timer flags circular waits, inactivity and overdue work. The coordinator checks the worker’s state before acting. | A monitor intervenes if the team goes idle before the work is complete. |
+| Remote work | Dispatch work to paired Orca servers. | Place tasks on authorised hosts with a prepared checkout of the same commit. | Work in Antigravity environments, including its remote agents. |
+| Review | Define your own review and approval steps. | An independent reviewer tests the combined diff. A SHA-256 digest ties the verdict to the base commit and reviewed changes. | A verifier checks changes, runs tests and reports issues to the authors. |
+| Usage | Available metrics depend on the worker and runtime. | Report observed tokens per task, agent and provider. Flag partial or missing data. | Active agents consume quota. Agents waiting on the board sleep. |
 
-**Orca Swarm utilitza Orchestration d’Orca** per iniciar agents, enviar missatges i accedir als equips aparellats. El repartiment per quota, el seguiment de decisions i la verificació conjunta els aporta aquesta skill. El tauler és un fitxer Markdown gestionat pel coordinador. Els agents reben un resum i poden demanar actualitzacions. Si prefereixes veure totes les converses en directe dins d’Antigravity, usa el seu `/swarm`.
+The most visible difference is the board. In Orca Swarm the coordinator owns a private file, sends workers a summary and relays updates on request. For a live team conversation in Antigravity, use its `/swarm` command.
 
-La comparació es basa en la [guia oficial d’Orchestration d’Orca](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx), la [documentació de Swarm d’Antigravity](https://antigravity.google/docs/swarm/) i les [instruccions d’aquesta skill](SKILL.md). Les opcions concretes depenen de la versió instal·lada.
+See the [Orca Orchestration guide](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx), [Antigravity Swarm documentation](https://antigravity.google/docs/swarm/) and [Orca Swarm instructions](SKILL.md) for details. Features vary by release.
 
-## Com funciona una ronda
+## Installation
 
-1. **Acordar el resultat.** El coordinador comprova la branca, el commit inicial, els canvis previs i les proves que han de passar. Cada fitxer té un únic responsable.
-2. **Triar l’equip.** El selector comprova els models i la quota. El treball sense plaça queda pendent per a la ronda següent.
-3. **Treballar en paral·lel.** Cada programador treballa en una còpia de Git separada. Una decisió que afecta tot l’equip es distribueix als agents actius. Les respostes individuals queden fora del resum compartit.
-4. **Resoldre incidències.** Un avís d’inactivitat demana una comprovació. Si una màquina deixa de respondre, es conserva la reserva fins que es pot confirmar què ha passat.
-5. **Integrar i revisar.** El coordinador inspecciona els canvis i els reuneix en una còpia d’integració. Un revisor independent executa les proves. Si cal corregir alguna cosa, s’obri un nou encàrrec i es torna a revisar.
-6. **Verificar i informar.** El coordinador repeteix les proves sobre els mateixos canvis i comunica les limitacions i el consum observat.
+The coordinator needs macOS or Linux, Git, Python 3.9 or later and a running Orca session. Sign in to the providers you want to use. Make sure Orca’s native `orca-cli` and `orchestration` guides are available.
 
-| Funció | Models previstos |
-|---|---|
-| Programar | GPT Sol i Claude Sonnet |
-| Planificar i revisar | GPT Astra o Claude Opus |
-| Consultar una decisió difícil | Claude Fable, en una consulta separada |
-| Llegir fitxers concrets | Claude Haiku |
-
-El selector busca versions disponibles de cada família. Usa només proveïdors autoritzats. Si falten quota, credencials o una versió compatible, ho indica i ajorna la feina afectada.
-
-## Instal·lació i ús
-
-Calen Orca en execució, Git, Python 3.9 o posterior i una sessió iniciada als proveïdors que faràs servir. El coordinador admet macOS i Linux. Instal·la també les guies natives `orca-cli` i `orchestration` d’Orca.
-
-Clona el repositori en una carpeta estable i entra-hi.
+Clone the repository into a directory you intend to keep.
 
 ```sh
 git clone https://github.com/alexsoleg/orca-swarm.git
 cd orca-swarm
 ```
 
-Pots enllaçar la skill a les eines que utilitzes. Des de la carpeta de la skill, aquestes ordres preserven qualsevol instal·lació anterior i indiquen quins destins ja existeixen.
+From the repository root, link the skill to your clients. Remove any paths you do not use. The installer skips existing files, directories and symlinks.
 
 ```sh
-if test -f SKILL.md && test -f launch.py && test -f board.py; then
+(
+  set -e
+  test -f SKILL.md && test -f launch.py && test -f board.py || exit 1
   for root in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills"; do
-    mkdir -p "$root" || exit 1
+    mkdir -p "$root"
     if test -e "$root/orca-swarm" || test -L "$root/orca-swarm"; then
-      printf 'Ja existeix %s\n' "$root/orca-swarm"
+      printf 'Skipping existing path %s\n' "$root/orca-swarm"
     else
-      ln -s "$PWD" "$root/orca-swarm" || exit 1
+      ln -s "$PWD" "$root/orca-swarm"
     fi
   done
-fi
+)
 ```
 
-Per actualitzar-la, executa `git pull --ff-only` des de la carpeta clonada. Per comprovar la instal·lació, executa `python3 -B -m unittest discover -s tests`.
+Open a new chat inside Orca. Invoke `$orca-swarm` in Codex or `/orca-swarm` in Claude Code. Clients that support automatic skill selection can also pick it for authorised parallel work. Linking the skill in Antigravity makes the instructions available there. Running the workflow still requires Orca.
 
-Obri una sessió nova dins d’Orca. A Codex pots escriure `$orca-swarm` i a Claude Code `/orca-swarm`. També pots demanar-ho en llenguatge natural. Si el client permet seleccionar skills automàticament, l’agent pot triar-la quan la delegació està autoritzada i hi ha peces independents. Una consulta curta o una correcció senzilla normalment es resol directament.
+To update the checkout and run its tests, use the following commands from the repository root.
 
-### Exemples
+```sh
+git pull --ff-only
+python3 -B -m unittest discover -s tests
+```
 
-- **Només planificar** · «Amb Orca Swarm, proposa un repartiment entre agents segons la quota disponible. No inicies cap agent.»
-- **Treball local** · «Usa Orca Swarm amb un màxim de tres programadors en aquest ordinador. Separa el lector, l’exportador i les proves de compatibilitat.»
-- **Dos ordinadors** · «Usa Orca Swarm amb dues places locals i dues al servidor aparellat. Si no hi ha prou quota, deixa les tasques pendents. Revisa el resultat complet.»
+## Example prompts
 
-## Configuració i límits
+- **Plan only** — “Use Orca Swarm to suggest a split based on available quota. Do not start workers.”
+- **Local development** — “Use up to three local coding agents for the reader, exporter and compatibility tests. Review the combined result.”
+- **Two machines** — “Use up to two local workers and two on the paired server. Defer tasks if quota runs low. Run the full test suite after integration.”
 
-Per defecte el treball és local, amb un màxim de **sis agents i tres per proveïdor**. Pots fixar un límit inferior en la petició o ajustar els màxims en una còpia privada de [hosts.example.json](hosts.example.json).
+For a quick question, a small fix or a sequence of dependent edits, a single agent is usually enough. Choosing the skill never grants access to another provider or machine.
 
-| Opció | Efecte |
+## How a run works
+
+1. **Agree on the contract.** The coordinator records the baseline commit, existing changes, file ownership and acceptance tests.
+2. **Size the team.** The selector checks available models and quota. Tasks without a free slot wait for the next round.
+3. **Work in parallel.** Each author gets a separate Git worktree. The coordinator shares team decisions and keeps private replies out of the shared summary.
+4. **Investigate blockers.** Inactivity prompts a check. If a host disconnects, its reservation stays in place until the coordinator can verify what happened.
+5. **Integrate and review.** The coordinator inspects the patches and combines them in an integration worktree. A new reviewer runs the agreed checks. Fixes get a fresh review.
+6. **Verify the result.** The coordinator checks that the reviewed changes still match the digest, reruns the tests and reports results, limitations and observed usage. The skill does not automatically merge or push.
+
+| Role | Model family |
 |---|---|
-| `maxWorkers` | Màxim total simultani, incloses les reserves anteriors. |
-| `perProvider` | Límit propi de Codex i de Claude Code. |
-| `marginPerWorker` | Marge en punts percentuals de quota per admetre un agent. El valor inicial és 10. |
-| `hosts` | Llista completa d’equips autoritzats, proveïdors i places. Si la defineixes, inclou `local` si també vols treball local. |
-| `--count`, `--host`, `--agent` | Permeten acotar la concurrència, l’equip i el proveïdor des de la línia d’ordres. |
+| Implementation | GPT Sol and Claude Sonnet |
+| Planning and independent review | GPT Astra or Claude Opus |
+| Advice on a difficult decision | Claude Fable, in a separate consultation |
+| Focused reading | Claude Haiku |
 
-Per a treball remot, substitueix els identificadors d’exemple pels d’Orca i comprova el mateix commit als dos equips. La configuració remota pressuposa comptes compartits amb el coordinador. Afegir màquines no multiplica la quota. El trasllat de canvis i comptadors requereix una connexió autoritzada.
+The selector checks which versions and effort levels are available. If a role cannot run with the authorised providers, credentials and quota, it reports the gap and defers the affected work.
 
-El selector reserva 20 punts de quota i 10 més al proveïdor del coordinador. Quan hi ha empat de marge i activitat, pot usar el consum observat del mateix rol per decidir el repartiment. És una estimació de capacitat. El cost final depén del treball i del proveïdor.
+## Capacity and remote hosts
 
-## On es veuen els resultats?
+The default is **local execution with up to six workers and three per provider**. Set a lower ceiling in your prompt or make a private copy of [hosts.example.json](hosts.example.json) outside the repository.
 
-Cada execució té un directori privat fora del projecte. El coordinador hi desa `board.md` amb l’estat i les decisions, `usage.json` amb els comptadors, i els rebuts de cada encàrrec i missatge. No publiques aquest directori.
+| Setting | Effect |
+|---|---|
+| `maxWorkers` | Caps simultaneous workers, including active reservations from earlier rounds. |
+| `perProvider` | Sets separate limits for Codex and Claude Code. |
+| `marginPerWorker` | Allocates a planning margin per worker, in percentage points of quota. The default is 10. |
+| `hosts` | Replaces the default host list. Include `local` if you also want local workers. |
+| `--count` | Caps concurrency, including outstanding reservations. Once applied, this ceiling carries over to later rounds until you change it. |
+| `--host`, `--agent` | Restrict a plan or launch to a particular host or provider. |
 
-Els totals inclouen la memòria cau dins de l’entrada i el raonament dins de l’eixida. Queden fora el coordinador i el treball auxiliar que no es pot atribuir. Si falta evidència, el consum queda marcat com a parcial o desconegut. Per interpretar els rebuts, recuperar una execució o comprovar l’empremta de la revisió, consulta la [guia operativa](SKILL.md).
+Replace the placeholder IDs with verified Orca environment IDs and check that every host has the same base commit. Local slots fill first. Cap them if you want to distribute a small job. Remote routing assumes the hosts share the coordinator’s measured provider accounts, so adding machines does not multiply quota. Transferring changes and usage reports requires an authorised connection.
+
+The selector reserves 20 percentage points of quota, plus 10 more for the coordinator’s provider. When two providers have equal headroom and active worker counts, measured usage for the same role can break the tie. This estimates capacity. Actual token usage depends on the work.
+
+## Results and privacy
+
+Each run has a private directory outside the project. It holds `board.md` for progress and decisions, `usage.json` for token counts, and receipts for assignments and messages. Keep this directory and your host configuration private.
+
+Input totals include cache reads and writes. Output totals include reasoning tokens. The report excludes the coordinator and work that cannot be attributed to an agent. Missing evidence is labelled partial or unknown. The totals do not establish a billing amount.
+
+See the [operator guide](SKILL.md) for dry runs, remote setup, recovery and review verification.

@@ -1,6 +1,6 @@
 interface:
   display_name: "Orca Swarm"
-  short_description: "Reparteix tasques entre Codex i Claude Code"
-  default_prompt: "Usa $orca-swarm per repartir aquesta tasca i verificar el resultat conjunt."
+  short_description: "Coordinate work across Codex and Claude Code"
+  default_prompt: "Use $orca-swarm to split this task across agents and verify the combined result."
 policy:
   allow_implicit_invocation: true
