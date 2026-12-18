@@ -1,35 +1,42 @@
-# ![Orca Swarm](assets/orca-swarm.webp)
+![Three orcas following converging paths through the ocean](assets/orca-swarm.webp)
 
-**Orca Swarm coordinates Codex and Claude Code inside Orca.** Give it a task that can be split into independent pieces. It assigns each piece to an agent, checks available quota, and asks a separate reviewer to test the combined changes.
+<h1 align="center">Orca Swarm</h1>
 
-> $orca-swarm Build CSV and JSON importers with up to four coding agents. Both importers must produce identical records and preserve amounts down to the cent.
-
-Four is a ceiling. In this example, two agents can build the importers in parallel. If both need to change the same record type, the coordinator settles that interface first. A reviewer then checks both implementations together, including cases where a rounding error could slip past either importer’s own tests.
+**Split a coding task between Codex and Claude Code, then test the changes together.** Orca Swarm uses Orca’s native commands to assign work, relay decisions and request an independent review. It sizes the team using the available quota and the work that can run in parallel.
 
 [Compare the tools](#which-tool-should-i-use) · [Install](#installation) · [Try it](#example-prompts) · [Configure limits](#capacity-and-remote-hosts) · [Operator guide](SKILL.md)
 
 ## Which tool should I use?
 
-**Orca Orchestration** provides the commands for assigning work and exchanging messages. **Orca Swarm** uses those commands and adds a process for choosing a team, tracking decisions and verifying the result. **Antigravity Swarm** runs a team inside Antigravity and gives you a shared conversation board.
+**Orca Swarm can run OpenAI Codex and Anthropic Claude Code on the same task using each provider’s own account and quota.** Antigravity Swarm can mix models from the Antigravity model picker. Its workers stay inside Antigravity.
 
-| | Orca Orchestration | Orca Swarm | Antigravity Swarm |
-|---|---|---|---|
-| Best fit | Send a message, assign a specific worker or build your own workflow. | Split a change across providers and test the pieces together. | Follow and coordinate a team in Antigravity’s shared board. |
-| Team size | The coordinator decides which workers to start. | Independent tasks, available quota, active reservations and configured limits determine how many start. | The lead agent assembles the team and can create groups. |
-| Models | Choose an agent, model and effort level for each supported assignment. | Match roles to available Codex and Claude Code models and their remaining quota. | Workers inherit the chat model by default. You can request another available model. |
-| Communication | Use mailboxes, questions, direct replies and group messages. | The coordinator sends decisions through Orca and keeps a Markdown board with delivery receipts. | Agents can mention each other on a shared board visible in the UI and CLI. |
-| Blockers | Orca tracks worker activity and reports problems. | A local timer flags circular waits, inactivity and overdue work. The coordinator checks the worker’s state before acting. | A monitor intervenes if the team goes idle before the work is complete. |
-| Remote work | Dispatch work to paired Orca servers. | Place tasks on authorised hosts with a prepared checkout of the same commit. | Work in Antigravity environments, including its remote agents. |
-| Review | Define your own review and approval steps. | An independent reviewer tests the combined diff. A SHA-256 digest ties the verdict to the base commit and reviewed changes. | A verifier checks changes, runs tests and reports issues to the authors. |
-| Usage | Available metrics depend on the worker and runtime. | Report observed tokens per task, agent and provider. Flag partial or missing data. | Active agents consume quota. Agents waiting on the board sleep. |
+For a **manual assignment**, use Orca Orchestration. For **automatic routing across providers**, use Orca Swarm. For a **live discussion on a shared board**, use Antigravity Swarm.
 
-The most visible difference is the board. In Orca Swarm the coordinator owns a private file, sends workers a summary and relays updates on request. For a live team conversation in Antigravity, use its `/swarm` command.
+🟢 **Included** · 🟡 **Custom setup** · ⚪ **Undocumented** · 🔴 **Outside this workflow**
 
-See the [Orca Orchestration guide](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx), [Antigravity Swarm documentation](https://antigravity.google/docs/swarm/) and [Orca Swarm instructions](SKILL.md) for details. Features vary by release.
+Yellow means you supply the workflow or script. White means the guides do not establish support. Scroll sideways on narrow screens.
+
+| What can I do? | 🐋 Orca Swarm | Orca Orchestration | Antigravity Swarm |
+|:---|:---|:---|:---|
+| **Run Codex and Claude Code together through their own accounts** | 🟢 **Automatic routing** | 🟢 Assign each worker | 🔴 Antigravity picker only |
+| Choose different models for different roles | 🟢 Role rules | 🟢 Per worker | 🟢 From the picker |
+| **Size the team using both providers’ remaining quota** | 🟢 Automatic | 🟡 Custom policy | ⚪ Not listed |
+| **Cap workers by host and provider at once** | 🟢 Both limits | 🟡 Custom policy | ⚪ Not listed |
+| **Count tokens by task, agent and provider** | 🟢 When measurable | 🟡 Custom reporting | ⚪ Not listed |
+| **Detect circular waits between workers** | 🟢 Tracked waits | 🟡 Custom monitor | ⚪ Not listed |
+| **Check the reviewed commit and diff before and after tests** | 🟢 SHA-256 check | 🟡 Custom check | ⚪ Not listed |
+| Give each author a separate working copy | 🟢 Git worktrees | 🟢 Git worktrees | 🟢 Optional |
+| Ask a separate agent to review changes | 🟢 Required | 🟢 By request | 🟢 Verifier |
+| Send a reply outside the shared board | 🟢 Private reply | 🟢 Direct mail | 🔴 Board only |
+| Follow the full team conversation on a live board | 🔴 Summary only | ⚪ Not listed | 🟢 Live board |
+
+See the [Orca Orchestration guide](https://github.com/stablyai/orca/blob/8c9aa9c66a65da4ba5e756c053d2b9e0c3324d1b/docs/site/content/docs/cli/orchestration.mdx), [Antigravity Swarm documentation](https://antigravity.google/docs/swarm/) and [Orca Swarm instructions](SKILL.md) for details. Comparison checked on 18 December 2026. Features vary by release.
 
 ## Installation
 
 The coordinator needs macOS or Linux, Git, Python 3.9 or later and a running Orca session. Sign in to the providers you want to use. Make sure Orca’s native `orca-cli` and `orchestration` guides are available.
+
+For Claude Code, verify `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` in each selected worktree before passing `--claude-isolated`. Otherwise the selector skips Claude. If you prepare a worktree with `verify.py isolate`, launch one task at a time with `--existing`. See [worktree setup](SKILL.md#placement).
 
 Clone the repository into a directory you intend to keep.
 
@@ -65,6 +72,10 @@ python3 -B -m unittest discover -s tests
 ```
 
 ## Example prompts
+
+> $orca-swarm Build CSV and JSON importers with up to four coding agents. Both importers must produce identical records and preserve amounts down to the cent.
+
+Four is a ceiling. In this example, two agents can build the importers in parallel. If both need to change the same record type, the coordinator settles that interface first. A reviewer then checks both implementations together, including cases where a rounding error could slip past either importer’s own tests.
 
 - **Plan only** — “Use Orca Swarm to suggest a split based on available quota. Do not start workers.”
 - **Local development** — “Use up to three local coding agents for the reader, exporter and compatibility tests. Review the combined result.”
@@ -103,7 +114,7 @@ The default is **local execution with up to six workers and three per provider**
 | `--count` | Caps concurrency, including outstanding reservations. Once applied, this ceiling carries over to later rounds until you change it. |
 | `--host`, `--agent` | Restrict a plan or launch to a particular host or provider. |
 
-Replace the placeholder IDs with verified Orca environment IDs and check that every host has the same base commit. Local slots fill first. Cap them if you want to distribute a small job. Remote routing assumes the hosts share the coordinator’s measured provider accounts, so adding machines does not multiply quota. Transferring changes and usage reports requires an authorised connection.
+Replace the placeholder IDs with verified Orca environment IDs and check that every host has the same base commit. The selector can use an authorised remote host to include both providers even when local slots are free. Use `--host local` to keep work on this machine. Remote routing assumes the hosts share the coordinator’s measured provider accounts, so adding machines does not multiply quota. Transferring changes and usage reports requires an authorised connection.
 
 The selector reserves 20 percentage points of quota, plus 10 more for the coordinator’s provider. When two providers have equal headroom and active worker counts, measured usage for the same role can break the tie. This estimates capacity. Actual token usage depends on the work.
 
