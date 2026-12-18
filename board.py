@@ -39,18 +39,26 @@ def atomic(dest, data):
     os.replace(f.name, dest)
 
 
+def assignment(row):
+    model = row.get("model", "unknown") or "client default"
+    effort = row.get("effort", "unknown") or "client default"
+    return f"agent {row.get('agent', 'unknown')}, model {model}, effort {effort}"
+
+
 def render(doc, shared=False):
     def cell(value):
         return str(value).replace("\n", " ").replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;")
     lines = ["# Orca Swarm · " + doc["run"], "", "Closed" if doc["closed"] else "Open", "",
-             "| Task | Model | Machine | State | Waiting for | Tokens |",
+             "| Task | Requested agent and settings | Machine | State | Waiting for | Tokens |",
              "|---|---|---|---|---|---:|"]
     for name, row in doc["members"].items():
-        fields = [name, row["model"], row["host"], row["state"], ", ".join(row["waiting"]),
+        fields = [name, assignment(row), row["host"], row["state"], ", ".join(row["waiting"]),
                   row.get("totalTokens") if row.get("totalTokens") is not None else "unknown"]
         lines.append("| " + " | ".join(map(cell, fields)) + " |")
     if doc.get("deferred"):
-        lines += ["", "Deferred: " + ", ".join(map(cell, doc["deferred"]))]
+        assigned = doc.get("deferredAgents", {})
+        tasks = [f"{t} ({assigned[t]})" if t in assigned else t for t in doc["deferred"]]
+        lines += ["", "Deferred: " + ", ".join(map(cell, tasks))]
     lines += ["", "## Recent team decisions (UTC)" if shared else "## Team log (UTC)", ""]
     entries = doc["events"]
     if shared:
@@ -113,7 +121,7 @@ def init(path, run, timeout=900):
     require(read_orca("orchestration", "run-current", "--environment", "local")["runId"] == run,
             "bind a dedicated local Run first")
     path.mkdir(mode=0o700, parents=True, exist_ok=False)
-    initial = dict(run=run, members={}, events=[], closed=False, timeout=timeout)
+    initial = dict(run=run, members={}, events=[], closed=False, timeout=timeout, deferredAgents={})
     with edit(path, initial, wake=False) as doc:
         event(doc, "chair", "open", run)
 
@@ -175,10 +183,21 @@ def resolve_absent(path, name, proof):
 
 
 def evidence(doc, m):
+    # Older, fully pinned boards compared the entire launch settings object.
+    # A defaulted setting always requires the newer verified launch marker.
+    if "launchAgent" in m or m["model"] is None or m["effort"] is None:
+        require(m.get("launchAgent") == m["agent"] and m["agent"], "unverified launch agent")
+
     def show(host, run):
         r = read_orca("orchestration", "worker-show", "--dispatch", m["dispatch"], "--environment", host)
         require((r["runId"], r["taskId"], r["dispatchId"]) == (run, m["task"], m["dispatch"]),
                 "wrong settlement identity")
+        settings = r.get("settings") or {}
+        require(isinstance(settings, dict), "invalid settlement settings")
+        for info in (r, settings.get("requested"), settings.get("effective"), settings.get("runtime")):
+            if info is not None:
+                require(isinstance(info, dict) and info.get("agent", m["agent"]) == m["agent"],
+                        "wrong settlement agent")
         return r
     local = show("local", doc["run"])
     execution = local
@@ -212,7 +231,7 @@ def state(path, name, status, note, waiting=(), reason=None, dispatch=None):
                 info = (r.get("settings") or {}).get("runtime") or {}
                 if not info and member.get("providerEvidence"):
                     info = member["providerEvidence"]
-                require(info.get("model") == member["model"] and info.get("effort") == member["effort"],
+                require(all(member[k] is None or info.get(k) == member[k] for k in ("model", "effort")),
                         "missing or changed runtime model/effort")
         if (member["state"], set(member["waiting"]), member.get("stopReason")) != (status, set(waiting), reason):
             member["epoch"] = member.get("epoch", 0) + 1
@@ -342,12 +361,13 @@ def post(path, by, text, to=None, key=None, dispatch=None, reply=None):
         elif to == "@all":
             require(read_orca("orchestration", "run-current", "--environment", "local")["runId"] == run,
                     "wrong current run for broadcast")
-            rows = read_orca("orchestration", "worker-list", "--environment", "local", "--run", run,
-                             "--include-remote")["workers"]
-            live = {w["dispatchId"] for w in rows
+            roster = read_orca("orchestration", "worker-list", "--environment", "local", "--run", run,
+                               "--include-remote")
+            require(not roster.get("truncated"), "incomplete roster, do not broadcast")
+            live = {w["dispatchId"] for w in roster["workers"]
                     if w.get("outcome") == "in_progress" or w.get("state") == "ready"}
-            registered = {m["dispatch"] for m in members.values() if m["state"] in ("active","blocked")
-                          and m.get("stopReason") != "start-blocked"}
+            registered = {m["dispatch"] for m in members.values() if m["state"] in ("active", "blocked")
+                          and not m.get("stopReason")}
             require(live and live == registered, "reconcile roster before broadcasting")
             # Orca's @all is local. For a mixed roster address each live
             # dispatch exactly once and keep a separate receipt per delivery.
@@ -413,11 +433,14 @@ def measure(path, imports=()):
         for m in fresh["members"].values():
             stats = report["agents"].get(m.get("dispatch"), {})
             row = rows.get(m.get("dispatch"), {})
-            if (row.get("status") == "measured" and row.get("verifiedEffort")
-                    and row.get("source") in ("codex.turn_token_usage", "claude.message.usage")):
-                m["providerEvidence"] = dict(model=row["model"], effort=row["verifiedEffort"])
-            else:
-                m.pop("providerEvidence", None)
+            m.pop("providerEvidence", None)
+            if (row.get("status") == "measured" and row.get("verifiedEffort") and m["model"] is not None
+                    and row["agent"] == m["agent"] and row["model"] == m["model"]
+                    and m["agent"] in usage.SOURCES and row.get("source") == usage.SOURCES[m["agent"]]):
+                proof = {"model": row["model"]}
+                if m["effort"] is not None:
+                    proof["effort"] = row["verifiedEffort"]
+                m["providerEvidence"] = proof
             m.update(totalTokens=stats.get("totalTokens"), usage=stats.get("status", "unknown"))
         atomic(path / "usage.json", json.dumps(report, indent=2))
         event(fresh, "chair", "usage", json.dumps(report["total"]))
@@ -480,6 +503,7 @@ def main():
         with edit(p) as doc:
             require(args.name in doc.get("deferred", []), "not deferred")
             doc["deferred"].remove(args.name)
+            doc.get("deferredAgents", {}).pop(args.name, None)
             event(doc, "chair", "withdrawn", args.name + " · " + args.note)
     elif args.action == "close":
         with edit(p) as doc:

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "maxWorkers": 6,
+  "marginPerWorker": 10,
+  "perProvider": {
+    "codex": 3,
+    "claude": 3
+  },
+  "agents": {
+    "codex": {
+      "quota": "metered",
+      "roles": {
+        "code": {
+          "family": "sol",
+          "effort": "high"
+        },
+        "plan": {
+          "family": "astra",
+          "effort": "xhigh"
+        },
+        "review": {
+          "family": "astra",
+          "effort": "xhigh"
+        }
+      }
+    },
+    "claude": {
+      "quota": "metered",
+      "roles": {
+        "code": {
+          "family": "sonnet",
+          "effort": "high"
+        },
+        "plan": {
+          "family": "opus",
+          "effort": "xhigh"
+        },
+        "review": {
+          "family": "opus",
+          "effort": "xhigh"
+        },
+        "read": {
+          "family": "haiku",
+          "effort": "medium"
+        },
+        "fable": {
+          "family": "fable",
+          "effort": "xhigh"
+        }
+      }
+    }
+  }
+}

@@ -21,13 +21,23 @@ def receipt(plan, response, run, workspace, agent, slot=None, *, allow_starting=
             "wrong run or launch not accepted")
     targets = [e["id"] for e in r["effects"] if e["kind"] == "worktree"]
     require(targets == [workspace], "unexpected worktree")
-    launch = r["launch"]
-    expected = [{k: w[k] for k in ("agent", "model", "effort")} for w in plan["workers"]
-                if w["agent"] == agent and (slot is None or w["slot"] == slot)]
-    require(expected == [launch["requested"]] and launch["effective"] == launch["requested"],
-            "unplanned model, agent or effort")
+    expected = [w for w in plan["workers"] if w["agent"] == agent and (slot is None or w["slot"] == slot)]
+    require(len(expected) == 1 and isinstance(agent, str) and agent.strip(), "unknown or ambiguous agent")
+    requested, effective = (r["launch"][k] for k in ("requested", "effective"))
+    for settings in (requested, effective):
+        require(isinstance(settings, dict) and settings.get("agent") == agent,
+                "missing or changed launch agent")
+        require(settings.keys() <= {"agent", "model", "effort"}, "unexpected launch settings")
+    for key in ("model", "effort"):
+        wanted = expected[0][key]
+        # A client default may be resolved by Orca, but was never an explicit request.
+        require(requested.get(key) == wanted, "unexpected requested " + key)
+        actual = effective.get(key)
+        require(actual is None or isinstance(actual, str) and actual.strip(), "invalid effective " + key)
+        require(wanted is None or actual == wanted, "missing or changed effective " + key)
     require(r["taskId"] and r["dispatchId"], "missing task or dispatch")
-    return dict(launch["effective"], task=r["taskId"], dispatch=r["dispatchId"])
+    return dict(agent=agent, model=effective.get("model"), effort=effective.get("effort"),
+                task=r["taskId"], dispatch=r["dispatchId"])
 
 
 def git(*args):

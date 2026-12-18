@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL))
@@ -96,6 +97,48 @@ class Usage(unittest.TestCase):
 
     def report(self, *rows, follow_ups=False):
         return usage.report(rows, orca_dir=self.root, follow_ups=follow_ups)
+
+    def test_unmetered_receipt_request_and_import(self):
+        # A matching dispatch and workspace cannot assign its usage to another agent.
+        launch = self.codex["result"]["launch"]
+        for agent, selector in (("future-cli_2.1", None), ("other", "provider/family:next"),
+                                ("codex", None), ("claude", None)):
+            with self.subTest(agent=agent, model=selector):
+                launch["effective"] = dict(agent=agent, model=selector, effort=None)
+                request = usage.receipt(self.codex)
+                self.assertEqual(request["model"], selector)
+                with patch.object(usage, "database", side_effect=AssertionError("unexpected data access")):
+                    row = self.report(self.codex, request)["dispatches"]["x0"]
+                remote = usage.remote_row("x0", row)
+                for item in (row, remote, usage.result(request)):
+                    self.assertEqual(item["agent"], agent)
+                    self.assertEqual(item["model"], selector)
+                    self.assertEqual(item["status"], "unknown")
+                    self.assertTrue(all(item[k] is None for k in usage.FIELDS))
+                    self.assertIsNone(item["source"])
+                    self.assertNotIn("verifiedEffort", item)
+                for forged in (dict(totalTokens=0), dict(verifiedEffort="high"),
+                               dict(source="codex.turn_token_usage")):
+                    with self.assertRaises(ValueError):
+                        usage.remote_row("x0", dict(row, **forged))
+                measured = self.report(self.claude)["dispatches"]["c0"]
+                with self.assertRaises(ValueError):
+                    usage.remote_row("c0", dict(measured, agent=agent, model=selector))
+        launch["effective"] = dict(agent="custom")
+        self.codex["result"]["model"] = "ignored-top-level-model"
+        mixed = self.report(self.codex, self.claude)
+        self.assertIsNone(mixed["dispatches"]["x0"]["model"])
+        self.assertEqual(mixed["total"]["status"], "partial")
+        self.assertEqual(mixed["total"]["totalTokens"], 90)
+        self.assertIsNone(mixed["providers"]["custom"]["totalTokens"])
+
+    def test_selector_validation(self):
+        row = usage.receipt(self.codex)
+        for key, invalid in (("agent", "-flag"), ("agent", "a/b"), ("agent", "x"*129),
+                             ("model", "-flag"), ("model", "two words"), ("model", ""),
+                             ("model", "a\x00b"), ("model", "x"*257), ("model", 12)):
+            with self.assertRaises(ValueError):
+                usage.receipt(dict(row, **{key: invalid}))
 
     def test_followups_and_duplicate_blocks(self):
         initial = self.report(self.claude, self.claude, self.codex)
@@ -226,6 +269,12 @@ class Usage(unittest.TestCase):
             VALUES ('x0','x0',?,'terminal','[]',?)""",
                           (self.worktree, json.dumps(dict(agent="codex", providerSession=link))))
         self.orca.commit()
+        with self.assertRaisesRegex(usage.Unknown, "unverified terminal provider session"):
+            short = dict(link, transcriptPath=str(Path(path.anchor) / path.name))
+            self.orca.execute("UPDATE worker_terminal_resources SET resume_session=?",
+                              (json.dumps(dict(agent="codex", providerSession=short)),))
+            usage.terminal_worker(self.orca, usage.receipt(self.codex))
+        self.orca.rollback()
         self.assertEqual(self.report(self.codex)["total"]["totalTokens"], 56)
         measured = self.report(self.codex)["dispatches"]["x0"]
         self.assertEqual(usage.remote_row("x0", measured)["verifiedEffort"], "high")
@@ -263,6 +312,27 @@ class Usage(unittest.TestCase):
         with self.assertRaises(usage.Unknown):
             usage.tokens(dict(input_tokens=10, output_tokens=5, cached_input_tokens=8,
                               cache_write_input_tokens=8), "codex")
+
+    def test_codex_context_must_confirm_admitted_effort(self):
+        self.journal.execute("""UPDATE journal_submission_attempts
+            SET payload_json=json_set(payload_json,'$.options.effort','high')""")
+        self.journal.commit()
+        path, = self.root.glob("sessions/*/*/*/*.jsonl")
+        original = path.read_text().splitlines()
+        # The model selector may be explicit while effort is left to the client.
+        self.codex["result"]["launch"]["effective"]["effort"] = None
+        for actual in ("low", None):
+            context = json.loads(original[1])
+            if actual is None:
+                del context["payload"]["effort"]
+            else:
+                context["payload"]["effort"] = actual
+            for contexts in ([json.dumps(context)], [json.dumps(context), original[1]]):
+                path.write_text("\n".join([original[0], *contexts, *original[2:]]) + "\n")
+                row = self.report(self.codex)["dispatches"]["x0"]
+                self.assertEqual(row["totalTokens"], 56)
+                self.assertNotIn("verifiedEffort", row)
+                self.assertNotIn("verifiedEffort", usage.remote_row("x0", row))
 
     def test_import_allowlist_and_integrity(self):
         measured = self.report(self.claude)["dispatches"]["c0"]

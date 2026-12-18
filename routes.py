@@ -11,19 +11,14 @@ import subprocess
 import sys
 import time
 
-# Codex and Claude Code model IDs are deliberately constrained to approved families.
-ROLES = {
-    "code": {"codex": "sol", "claude": "sonnet"},
-    "plan": {"codex": "astra", "claude": "opus"},
-    "review": {"codex": "astra", "claude": "opus"},
-    "read": {"claude": "haiku"},
-    "fable": {"claude": "fable"},
-}
-EFFORT = {"code": "high", "plan": "xhigh", "review": "xhigh", "fable": "xhigh", "read": "medium"}
+from allocation import allocate
+
+ROLES = ("code", "plan", "review", "read", "fable")
+DEFAULTS = json.loads(Path(__file__).with_name("codex-claude.json").read_text(encoding="utf-8"))
 MAX_AGE = 15 * 60
 RESERVE = 20
 COORDINATOR_EXTRA = 10
-PROVIDERS = ("codex", "claude")
+PROVIDERS = tuple(DEFAULTS["agents"])  # v1 compatibility, never the active allowlist
 
 
 def orca(*args):
@@ -46,12 +41,12 @@ def latest(catalog, agent, family, effort):
     found = []
     for model in catalog:
         match = re.fullmatch(rx, model.get("id", ""))
-        if match and not model.get("disabled") and not model.get("hidden"):
+        if match and all(len(v or "") <= 3 for v in match.groups()) and not model.get("disabled") and not model.get("hidden"):
             found.append((tuple(int(x or 0) for x in match.groups()), model))
     if not found:
         raise ValueError("missing " + family)
     _, model = max(found, key=lambda x: x[0])
-    if not any(x.get("value") == effort for x in model.get("efforts", [])):
+    if effort and not any(x.get("value") == effort for x in model.get("efforts", [])):
         raise ValueError("effort not confirmed on " + family)
     return model["id"]
 
@@ -112,17 +107,96 @@ def integer(value, minimum=0):
     return value
 
 
+def agent_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value):
+        raise ValueError("invalid agent ID")
+    return value
+
+
+def selector(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 256 or value.startswith("-")
+            or not value.isprintable() or any(c.isspace() for c in value)):
+        raise ValueError("invalid model or effort ID")
+    return value
+
+
+def profiles(raw):
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("provide a nonempty agents map")
+    for agent, profile in raw.items():
+        agent_id(agent)
+        fields(profile, ("roles", "quota"))
+        mode = profile.get("quota")
+        if mode not in ("metered", "slots") or (agent in ("codex", "claude") and mode != "metered"):
+            raise ValueError("choose a quota policy; Codex and Claude require metered")
+        roles = fields(profile.get("roles"), ROLES)
+        if not roles:
+            raise ValueError("every configured agent needs at least one role")
+        for role, spec in roles.items():
+            fields(spec, ("model", "family", "effort"))
+            for v in spec.values():
+                selector(v)
+            if "family" in spec:
+                if ("model" in spec or agent not in ("codex", "claude")
+                        or not re.fullmatch("[a-z][a-z0-9]*", spec["family"])):
+                    raise ValueError("use one native family or one exact model ID")
+            if "effort" in spec and not ({"model", "family"} & spec.keys()):
+                raise ValueError("effort requires a model or family")
+            if agent == "claude" and (role == "fable" or spec.get("family") == "fable"
+                                      or "fable" in spec.get("model", "").lower()):
+                if role != "fable" or spec.get("family") != "fable":
+                    raise ValueError("reserve the fable role for the Fable family")
+            if role == "fable" and agent != "claude":
+                raise ValueError("the fable role requires Claude")
+    return raw
+
+
+def load_config(path):
+    if path is None:
+        path = Path.home() / ".config/orca-swarm/config.json"
+        if not path.exists() and not path.is_symlink():
+            return settings({})
+    return settings(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields))
+
+
+def assignments(values, tasks, allowed):
+    pins = {}
+    for value in values:
+        name, sep, agent = value.partition("=")
+        if not sep or name not in tasks or name in pins or agent not in allowed:
+            raise ValueError("each --assign needs one listed task and an eligible configured agent")
+        pins[name] = agent
+    return pins
+
+
+def model_for(catalog, agent, spec):
+    effort = spec.get("effort")
+    if "family" in spec:
+        return latest(catalog, agent, spec["family"], effort), effort
+    if "model" not in spec:
+        return None, None  # Orca uses the enabled worker's own default.
+    found = [m for m in catalog if m.get("id") == spec["model"]
+             and not m.get("hidden") and not m.get("disabled")]
+    if len(found) != 1:
+        raise ValueError("unavailable or ambiguous model ID")
+    if effort and not any(e.get("value") == effort for e in found[0].get("efforts", [])):
+        raise ValueError("unavailable effort level")
+    return spec["model"], effort
+
+
 def settings(raw):
     """An explicit host map replaces, rather than extends, the local default."""
-    fields(raw, ("version", "maxWorkers", "marginPerWorker", "perProvider", "hosts"))
+    fields(raw, ("version", "maxWorkers", "marginPerWorker", "perProvider", "hosts", "agents"))
     if integer(raw.get("version", 1)) != 1:
         raise ValueError("unsupported configuration version")
     maximum = integer(raw.get("maxWorkers", 6), 1)
     step = integer(raw.get("marginPerWorker", 10), 1)
     if step > 100:
         raise ValueError("marginPerWorker cannot exceed 100 percentage points")
-    caps = fields(raw.get("perProvider", {}), PROVIDERS)
-    caps = {p: integer(caps.get(p, 3)) for p in PROVIDERS}
+    agents = profiles(raw.get("agents", DEFAULTS["agents"]))
+    caps = fields(raw.get("perProvider", {}), agents)
+    caps = {p: integer(caps.get(p, 1 if spec["quota"] == "slots" else 3))
+            for p, spec in agents.items()}
     hosts = raw.get("hosts", {"local": {}})
     if not isinstance(hosts, dict) or not hosts:
         raise ValueError("expected an explicit, nonempty host map")
@@ -132,14 +206,14 @@ def settings(raw):
             raise ValueError("expected local or exact paired environment ID")
         fields(policy, ("maxWorkers", "providers", "active"))
         # Explicit providers on a paired machine assert shared local accounts.
-        allowed = policy.get("providers", list(PROVIDERS) if host == "local" else None)
-        if (not isinstance(allowed, list) or not allowed or any(p not in PROVIDERS for p in allowed)
+        allowed = policy.get("providers", list(agents) if host == "local" else None)
+        if (not isinstance(allowed, list) or not allowed or any(p not in agents for p in allowed)
                 or len(set(allowed)) != len(allowed)):
             raise ValueError("specify authorized providers on every remote host")
-        active = fields(policy.get("active", {}), PROVIDERS)
+        active = fields(policy.get("active", {}), agents)
         policies[host] = dict(maxWorkers=integer(policy.get("maxWorkers", maximum)),
                               providers=allowed, active={p: integer(n) for p, n in active.items()})
-    return dict(maxWorkers=maximum, marginPerWorker=step, perProvider=caps, hosts=policies)
+    return dict(agents=agents, maxWorkers=maximum, marginPerWorker=step, perProvider=caps, hosts=policies)
 
 
 def unique_fields(pairs):
@@ -174,7 +248,7 @@ def project_repo(host, project):
     return matches[0]
 
 
-def discover(config, project, providers, only=None):
+def discover(config, project, providers, only=None, role=None):
     """Restrict probes to explicitly authorized environments, setups and agents."""
     policies = config["hosts"]
     if only is not None:
@@ -203,13 +277,17 @@ def discover(config, project, providers, only=None):
         try:
             repo = project_repo(host, project)
             installed = orca("agent", "installed", "--environment", host)["agents"]
-            installed = {item["id"] for item in installed}
+            installed = {item["id"] for item in installed if not item.get("disabled") and item.get("enabled") is not False}
         except (ValueError, KeyError, AttributeError, TypeError) as exc:
             skipped[host] = str(exc) if isinstance(exc, ValueError) else "invalid host data"
             continue
         catalogs = {}
         for agent in eligible:
             if agent not in installed:
+                skipped[host + "/" + agent] = "agent not installed or disabled"
+                continue
+            if role and not config["agents"][agent]["roles"][role]:
+                catalogs[agent] = []  # Use native defaults even if model discovery is unsupported.
                 continue
             try:
                 result = orca("agent", "models", "--agent", agent, "--environment", host)
@@ -229,32 +307,13 @@ def workload(config, members):
     for member in members.values():
         if member["state"] in ("done", "failed", "unverified"):
             continue
+        agent_id(member["agent"])
         if (member["state"] not in ("pending", "active", "blocked", "uncertain")
-                or member["agent"] not in PROVIDERS or not member["host"]):
+                or not member["host"]):
             raise ValueError("invalid outstanding board member")
         by_provider[member["agent"]] += 1
         by_host[member["host"]] += 1
     return by_provider, by_host
-
-
-def balance_authors(workers, slots, preferred):
-    """Cover both providers in the first two pieces without shrinking the wave."""
-    if len(workers) < 2 or len(preferred) < 2:
-        return
-    other = next(p for p in preferred if p != workers[0]["agent"])
-    for i, worker in enumerate(workers):
-        if worker["agent"] == other:
-            workers[1], workers[i] = workers[i], workers[1]
-            return
-    # All selected authors use one provider. The unused provider has quota.
-    # Use an already selected host if possible, otherwise its first free host.
-    for i in [*range(1, len(slots)), 0]:
-        if other in slots[i]:
-            workers[i] = slots[i][other]
-            if i > 1:
-                workers[1], workers[i] = workers[i], workers[1]
-            return
-    workers[1] = preferred[other]
 
 
 def wave_size(count, tasks):
@@ -267,7 +326,7 @@ def wave_size(count, tasks):
 
 
 def select(role, count, coordinator, limits, catalogs, now, claude_isolated=False, busy=(),
-           *, tasks=(), config=None, members=None, project=None, targets=None, skipped=None):
+           *, tasks=(), config=None, members=None, project=None, targets=None, skipped=None, pinned=None):
     """Allocate shared quota once per provider, even across many execution hosts."""
     config = settings({}) if config is None else config
     tasks = list(tasks)
@@ -281,85 +340,83 @@ def select(role, count, coordinator, limits, catalogs, now, claude_isolated=Fals
         targets = {"local": (None, catalogs)}
     skipped = dict(skipped or {})
     active, load = workload(config, {} if members is None else members)
-    # Break equal-margin ties with measured consumption for this role on this
-    # board. Cached input is included. Never convert tokens into quota points.
+    profiles = config["agents"]
+    eligible = [p for p, profile in profiles.items() if role in profile["roles"] and p not in busy]
+    pinned = pinned or {}
+    if any(t not in tasks or p not in eligible for t, p in pinned.items()):
+        raise ValueError("invalid task assignment")
     observed = {p: [m["totalTokens"] for m in (members or {}).values()
                     if m.get("agent") == p and m.get("role") == role
                     and m.get("state") == "done" and m.get("usage") == "measured"
-                    and type(m.get("totalTokens")) is int] for p in PROVIDERS}
-    tie = {p: sum(v) if all(observed.values()) else 0 for p, v in observed.items()}
+                    and type(m.get("totalTokens")) is int] for p in eligible}
+    compare = len(observed) >= 2 and all(observed.values())
+    tie = {p: sum(v) if compare else 0 for p, v in observed.items()}
     step = config["marginPerWorker"]
     budgets, info = {}, {}
-    for agent in ROLES[role]:
+    for agent in eligible:
         try:
-            if agent in busy:
-                raise ValueError("already working or excluded")
             if agent == "claude" and not claude_isolated:
                 raise ValueError("advisor suppression not confirmed")
-            data = capacity(limits.get(agent) or {}, agent, role, coordinator, now)
-            budget = min(config["perProvider"][agent], int(data["margin"] // step)) - active[agent]
+            budget = config["perProvider"][agent]
+            if profiles[agent]["quota"] == "metered":
+                data = capacity(limits.get(agent) or {}, agent, role, coordinator, now)
+                budget = min(budget, int(data["margin"] // step))
+            else:
+                # A slot is a concurrency limit. Never turn it into a quota estimate.
+                data = dict(margin=None, weeklyMargin=None, reserve=None, ageSeconds=0, session="unknown")
+            budget -= active[agent]
             if budget <= 0:
-                raise ValueError("provider cap or quota margin exhausted")
+                raise ValueError("agent cap or quota margin exhausted")
             info[agent], budgets[agent] = data, budget
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             skipped[agent] = str(exc) if isinstance(exc, ValueError) else "malformed provider data"
 
-    # With two providers, reserve single-provider slots before choosing providers
-    # for flexible hosts. Filling local slots first cannot strand a remote-only task.
     cap = min(config["maxWorkers"], ceiling) if ceiling is not None else config["maxWorkers"]
     remaining = min(count, max(0, cap - sum(active.values())), sum(budgets.values()))
-    slots, reserved, preferred = [], Counter(), {}
+    candidates, free = {}, {}
     for host in sorted(targets, key=lambda h: (h != "local", load[h])):
-        if remaining <= 0 and (len(slots) < 2 or len(preferred) == len(budgets)):
-            break
         policy = config["hosts"][host]
-        free = policy["maxWorkers"] - load[host]
-        if free <= 0:
+        free[host] = policy["maxWorkers"] - load[host]
+        if free[host] <= 0:
             skipped[host] = "host at capacity"
             continue
         repo, models = targets[host]
-        candidates = {}
+        options = {}
         for agent in budgets:
             if agent not in policy["providers"]:
                 continue
             try:
-                model = latest(models.get(agent, []), agent, ROLES[role][agent], EFFORT[role])
-                candidates[agent] = dict(info[agent], agent=agent, model=model, effort=EFFORT[role],
-                                         host=host, repoId=repo,
-                                         quotaSource="local" if host == "local" else "local-shared")
-                preferred.setdefault(agent, candidates[agent])
+                if agent not in models:
+                    raise ValueError("agent unavailable on host")
+                model, effort = model_for(models[agent], agent, profiles[agent]["roles"][role])
+                source = "local" if host == "local" else "local-shared"
+                options[agent] = dict(info[agent], agent=agent, model=model, effort=effort,
+                                      host=host, repoId=repo,
+                                      quotaSource=source if info[agent]["margin"] is not None else "slots")
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 skipped[host + "/" + agent] = str(exc) if isinstance(exc, ValueError) else "invalid catalog"
-        if not candidates:
-            continue
-        free = min(free, remaining)
-        if len(candidates) == 1:
-            only = next(iter(candidates))
-            free = min(free, budgets[only] - reserved[only])
-            reserved[only] += free
-        slots.extend([candidates] * free)
-        remaining -= free
+        if options:
+            candidates[host] = options
 
+    def rank(agent, assigned):
+        used = active[agent] + assigned
+        margin = info[agent]["margin"]
+        return (margin is not None, margin - step * used if margin is not None else -used,
+                -used, -tie[agent], agent != coordinator)
+
+    ordered = tasks or list(range(min(count, remaining)))
+    matches = allocate(ordered, pinned, candidates, free, budgets, rank, role == "code", remaining)
     workers = []
-    for candidates in slots:
-        if len(candidates) == 1:
-            reserved[next(iter(candidates))] -= 1
-        agent = max((p for p in candidates if budgets[p] > reserved[p]),
-                    key=lambda p: (info[p]["margin"] - step * active[p], -active[p], -tie[p], p != coordinator))
-        workers.append(candidates[agent])
-        budgets[agent] -= 1
-        active[agent] += 1
-
-    if role == "code":
-        balance_authors(workers, slots, preferred)
-    for slot, worker in enumerate(workers, 1):
-        workers[slot - 1] = dict(worker, slot=slot)
+    for slot, (task, agent, host) in enumerate(matches, 1):
+        worker = dict(candidates[host][agent], slot=slot)
         if tasks:
-            workers[slot - 1]["task"] = tasks[slot - 1]
-
+            worker["task"] = task
+        workers.append(worker)
+    admitted = {t for t, _, _ in matches}
     return dict(role=role, requested=requested, workers=workers, skipped=skipped, projectId=project,
-                measuredTieBreak=tie if all(observed.values()) else None,
-                deferred=requested - len(workers), deferredTasks=tasks[len(workers):], checkedAt=int(now))
+                assignments=dict(pinned),
+                measuredTieBreak=tie if compare else None, deferred=requested - len(workers),
+                deferredTasks=[t for t in tasks if t not in admitted], checkedAt=int(now))
 
 
 def main():
@@ -370,22 +427,37 @@ def main():
     parser.add_argument("--config", type=Path, help="JSON limits and authorized hosts")
     parser.add_argument("--board", type=Path, help="private run directory for current outstanding work")
     parser.add_argument("--project", help="exact Orca project ID, required for paired hosts")
-    parser.add_argument("--coordinator", choices=("codex", "claude", "antigravity"), required=True)
-    parser.add_argument("--busy", choices=PROVIDERS, action="append", default=[])
+    parser.add_argument("--coordinator", type=agent_id, required=True)
+    parser.add_argument("--busy", type=agent_id, action="append", default=[])
     parser.add_argument("--host", help="restrict to this exact authorized host ID")
-    parser.add_argument("--agent", choices=PROVIDERS, help="restrict to this provider")
+    parser.add_argument("--agent", type=agent_id, help="restrict to this provider")
+    parser.add_argument("--assign", action="append", default=[], metavar="TASK=AGENT",
+                        help="pin a listed task to a configured agent (repeatable)")
     parser.add_argument("--claude-isolated", action="store_true",
                         help="only after verifying advisor suppression on the target launch path")
     args = parser.parse_args()
     wave_size(args.count, args.tasks)
-    config = settings(json.loads(args.config.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
-                      if args.config else {})
+    config = load_config(args.config)
+    configured = config["agents"]
+    if any(p not in configured for p in args.busy):
+        raise ValueError("unknown --busy agent")
     if args.agent:
-        args.busy.extend(p for p in PROVIDERS if p != args.agent)
-    providers = [p for p in ROLES[args.role] if p not in args.busy and (p != "claude" or args.claude_isolated)]
-    targets, skipped = discover(config, args.project, providers, args.host)
-    # Orca account list is local only. Do not query or infer extra remote budgets.
-    limits = orca("account", "list")["rateLimits"]
+        if args.agent not in configured or args.role not in configured[args.agent]["roles"]:
+            raise ValueError("agent not configured for this role")
+        args.busy.extend(p for p in configured if p != args.agent)
+    eligible = [p for p, a in configured.items() if args.role in a["roles"] and p not in args.busy]
+    pinned = assignments(args.assign, args.tasks, eligible)
+    providers = [p for p in eligible if p != "claude" or args.claude_isolated]
+    targets, skipped = discover(config, args.project, providers, args.host, args.role)
+    limits = {}
+    if any(configured[p]["quota"] == "metered" for p in providers):
+        try:
+            limits = orca("account", "list")["rateLimits"]
+            if not isinstance(limits, dict):
+                limits = {}
+        except (ValueError, KeyError, TypeError):
+            # Metered agents fail closed. Explicitly slot-limited workers remain independent.
+            limits = {}
     members = {}
     if args.board:
         import board
@@ -393,11 +465,14 @@ def main():
         if args.count is None:
             args.count = snapshot.get("ceiling")
         members = snapshot["members"]
+        for task in args.tasks:
+            if task in snapshot.get("deferredAgents", {}):
+                pinned.setdefault(task, snapshot["deferredAgents"][task])
         if snapshot.get("closed") or not isinstance(members, dict):
             raise ValueError("closed or invalid board")
     route = select(args.role, args.count, args.coordinator, limits, {}, time.time(),
                    args.claude_isolated, args.busy, tasks=args.tasks, config=config, members=members,
-                   project=args.project, targets=targets, skipped=skipped)
+                   project=args.project, targets=targets, skipped=skipped, pinned=pinned)
     if any(not w["repoId"] for w in route["workers"]):
         route["warning"] = "Unverified local repository. Supply --project before launching."
     print(json.dumps(route, indent=2))

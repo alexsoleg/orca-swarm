@@ -1,6 +1,6 @@
 interface:
   display_name: "Orca Swarm"
-  short_description: "Coordinate work across Codex and Claude Code"
+  short_description: "Coordinate configured Orca agents across providers"
   default_prompt: "Use $orca-swarm to split this task across agents and verify the combined result."
 policy:
   allow_implicit_invocation: true

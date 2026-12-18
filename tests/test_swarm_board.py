@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
@@ -44,6 +45,106 @@ class Team(unittest.TestCase):
         self.folder.mkdir()
         (self.folder / "receipt.json").write_text(json.dumps(self.receipt))
         board.reconcile(self.root, "parse")
+
+    def test_apply_default_agent_remote_then_settle_without_runtime_settings(self):
+        with board.edit(self.root) as doc:
+            doc["members"].clear()
+            doc.update(deferred=["earlier", "parse"], deferredAgents={"earlier": "codex", "parse": "old"})
+        worker = dict(self.worker, agent="custom-cli", model=None, effort=None, ageSeconds=0)
+        plan = dict(projectId="p", workers=[worker], checkedAt=time.time(),
+                    assignments={"parse": "custom-cli", "side": "custom-cli"})
+        self.run_mock.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(plan))
+        self.receipt["result"]["launch"] = dict(requested=dict(agent="custom-cli", model=None),
+                                                 effective=dict(agent="custom-cli", model="resolved"))
+        config = str(self.root / "agents.json")
+        argv = ["launch", str(self.root), "code", "--coordinator", "custom-chair",
+                "--tasks", "parse", "side", "--specs", str(self.args.specs), "--project", "p",
+                "--base", self.args.base, "--config", config, "--agent", "custom-cli",
+                "--assign", "parse=custom-cli", "--assign", "side=custom-cli", "--apply"]
+
+        def fake_start(cmd, stdout, stderr):
+            self.assertEqual(cmd[cmd.index("--agent") + 1], "custom-cli")
+            self.assertIn("--on", cmd)
+            self.assertNotIn("--model", cmd)
+            self.assertNotIn("--effort", cmd)
+            json.dump(self.receipt, stdout)
+            return nullcontext(SimpleNamespace(returncode=0, wait=lambda timeout: 0))
+
+        with patch.object(launch.subprocess, "Popen", side_effect=fake_start) as start, \
+                patch.object(sys, "argv", argv), patch("sys.stdout"):
+            launch.main()
+        self.assertEqual(start.call_count, 1)
+        route = self.run_mock.call_args.args[0]
+        self.assertEqual([route[i+1] for i, flag in enumerate(route) if flag == "--assign"],
+                         ["parse=custom-cli", "side=custom-cli"])
+        self.assertEqual(route[route.index("--config") + 1], config)
+        self.assertEqual(route[route.index("--coordinator") + 1], "custom-chair")
+        self.assertEqual(route[route.index("--agent") + 1], "custom-cli")
+        for file in (self.folder / "task.md", self.root / "board.md"):
+            self.assertIn("agent custom-cli, model client default, effort client default", file.read_text())
+            self.assertNotIn("None", file.read_text())
+        doc = board.snapshot(self.root)
+        self.assertEqual(doc["deferred"], ["earlier", "side"])
+        self.assertEqual(doc["deferredAgents"], {"earlier": "codex", "side": "custom-cli"})
+        m = doc["members"]["parse"]
+        self.assertEqual((m["launchAgent"], m["model"], m["effort"]), ("custom-cli", None, None))
+        record = dict(taskId="task_r", dispatchId="ctx_r", state="succeeded", workspace=self.ws)
+        home, remote = dict(record, runId=self.run), dict(record, runId="run_other")
+        for a, b in ((dict(home, agent="wrong"), remote), (home, dict(remote, workspace="wrong")),
+                     (home, dict(remote, settings={"runtime": {"agent": "wrong"}}))):
+            self.read_orca_mock.side_effect = [a, b]
+            with self.assertRaises(ValueError):
+                board.state(self.root, "parse", "done", "oops", dispatch="ctx_r")
+        self.read_orca_mock.side_effect = [home, remote]
+        board.state(self.root, "parse", "done", "report received", dispatch="ctx_r")
+        self.assertEqual(board.measure(self.root)["status"], "unknown")
+        m = board.snapshot(self.root)["members"]["parse"]
+        self.assertEqual(m["state"], "done")
+        self.assertNotIn("providerEvidence", m)
+
+    def test_optional_flags_and_explicit_launch_constraints(self):
+        doc = board.snapshot(self.root)
+        doc["members"].clear()
+        for key, value in (("model", "specific-model"), ("effort", "high")):
+            optional = "effort" if key == "model" else "model"
+            wanted = {"agent": "other-cli", key: value}
+            worker = dict(self.worker, host="local", **wanted, **{optional: None})
+            _, _, cmd = launch.prepare(self.root, dict(workers=[worker], projectId="p"), worker, doc, self.args)
+            self.assertEqual(cmd[cmd.index("--" + key) + 1], value)
+            self.assertNotIn("--" + optional, cmd)
+            settings = dict(requested=wanted, effective=dict(wanted, **{optional: None}))
+            self.receipt["result"]["launch"] = settings
+            self.assertEqual(launch.identify(self.receipt, self.run, worker, None)["state"], "active")
+            for stage in ("requested", "effective"):
+                for bad in ({"agent": "other-cli"}, {key: value}, dict(wanted, agent="replacement"),
+                            dict(wanted, **{key: "replacement"})):
+                    with patch.dict(settings, {stage: bad}), self.assertRaises(ValueError):
+                        launch.identify(self.receipt, self.run, worker, None)
+            with patch.dict(wanted, {optional: "unplanned"}), self.assertRaises(ValueError):
+                launch.identify(self.receipt, self.run, worker, None)
+
+    def test_explicit_setting_requires_runtime_evidence(self):
+        fields = dict(agent="custom-cli", model="specific-model", effort=None)
+        self.receipt["result"]["launch"] = dict(requested=fields, effective=fields)
+        with board.edit(self.root) as doc:
+            doc["members"]["parse"].update(**fields, host="local")
+        self.recover()
+        record = dict(runId=self.run, taskId="task_r", dispatchId="ctx_r", state="succeeded", workspace=self.ws)
+        for runtime in ({}, {"model": "fallback"}, {"agent": "wrong", "model": "specific-model"}):
+            self.read_orca_mock.return_value = dict(record, settings=dict(runtime=runtime))
+            with self.assertRaises(ValueError):
+                board.state(self.root, "parse", "done", "oops", dispatch="ctx_r")
+        self.read_orca_mock.return_value = dict(record, settings=dict(runtime=dict(model="specific-model")))
+        board.state(self.root, "parse", "done", "verified", dispatch="ctx_r")
+
+    def test_default_settings_require_verified_launch_identity(self):
+        self.recover()
+        with board.edit(self.root) as doc:
+            member = doc["members"]["parse"]
+            member.update(model=None, effort=None)
+            member.pop("launchAgent")
+        with self.assertRaisesRegex(ValueError, "unverified launch agent"):
+            board.state(self.root, "parse", "done", "no evidence", dispatch="ctx_r")
 
     def test_existing_and_unexpected_workspaces(self):
         doc = board.snapshot(self.root)
@@ -119,6 +220,17 @@ class Team(unittest.TestCase):
                 board.post(self.root, "chair", "repeat", "local", "v1")
             self.assertEqual(send.call_count, 2)
 
+    def test_broadcast_refuses_incomplete_or_unsafe_roster(self):
+        self.recover()
+        for reason in (None, "lost", "start-blocked", "exited", "finished"):
+            with board.edit(self.root) as doc:
+                doc["members"]["parse"].update(state="blocked", stopReason=reason)
+            roster = dict(workers=[dict(dispatchId="ctx_r", state="ready")], truncated=reason is None)
+            self.read_orca_mock.side_effect = [dict(runId=self.run), roster]
+            with patch.object(board, "send") as send, self.assertRaises(ValueError):
+                board.post(self.root, "chair", "shared", "@all", "msg")
+            send.assert_not_called()
+
     def test_private_ack_excluded_from_shared_context(self):
         with patch.object(board, "send") as send:
             board.post(self.root, "chair", "private", key="answer", reply="msg_123")
@@ -160,11 +272,15 @@ class Team(unittest.TestCase):
         row = json.loads((self.root / "parse.request.json").read_text())
         self.assertEqual(row["runId"], "run_other")
         counts = dict(inputTokens=10, outputTokens=3, totalTokens=13)
-        response = dict(usage.result(dict(row, complete=True), counts), private="never import")
+        response = dict(usage.result(dict(row, complete=True, verifiedEffort="high"), counts), private="never import")
         report = self.root / "report.json"
         report.write_text(json.dumps(dict(dispatches=dict(ctx_r=response))))
         self.assertEqual(board.measure(self.root, [report])["totalTokens"], 13)
         self.assertNotIn("never import", (self.root / "usage.json").read_text())
+        self.assertEqual(board.snapshot(self.root)["members"]["parse"]["providerEvidence"],
+                         {"model": "sol", "effort": "high"})
+        board.measure(self.root)
+        self.assertNotIn("providerEvidence", board.snapshot(self.root)["members"]["parse"])
         with self.assertRaises(ValueError):
             board.measure(self.root, [report, report])
         response.update(runId=self.run)
@@ -229,6 +345,25 @@ class Team(unittest.TestCase):
         self.assertEqual((snap["deferred"], snap["ceiling"]), (["later"], 2))
         with self.assertRaises(ValueError), patch.object(sys, "argv", ["board", str(self.root), "close"]):
             board.main()
+
+    def test_zero_capacity_pin_changes_and_withdrawal(self):
+        self.args.__dict__.update(directory=self.root, role="code", coordinator="codex", count=2,
+                                  tasks=["later", "free"], project="p", config=None, host=None, agent=None,
+                                  deadline_seconds=None, claude_isolated=False, apply=True)
+        for agent in ("old", "new"):
+            self.args.assign = ["later=" + agent]
+            plan = dict(workers=[], assignments={"later": agent})
+            self.run_mock.return_value = SimpleNamespace(returncode=2, stdout=json.dumps(plan))
+            with self.assertRaises(ValueError), patch("sys.stdout"):
+                launch.launch(self.args)
+            doc = board.snapshot(self.root)
+            self.assertEqual(doc["deferredAgents"], {"later": agent})
+            self.assertIn(f"later ({agent})", board.render(doc))
+        with patch.object(sys, "argv", ["board", str(self.root), "withdraw", "later", "--note", "superseded"]):
+            board.main()
+        doc = board.snapshot(self.root)
+        self.assertEqual(doc["deferred"], ["free"])
+        self.assertEqual(doc["deferredAgents"], {})
 
     def test_settled_worker_is_not_reported_as_silent(self):
         self.recover()

@@ -14,6 +14,7 @@ import sys
 FIELDS = ("inputTokens", "cachedInputTokens", "cacheWriteTokens", "outputTokens",
           "reasoningTokens", "totalTokens")
 EFFORTS = ("low", "medium", "high", "xhigh")
+SOURCES = {"codex": "codex.turn_token_usage", "claude": "claude.message.usage"}
 SCOPE = ("Worker turns only. Input includes cache reads and writes. Output includes reasoning. "
          "Partial totals include observed usage only. Excludes coordinator and session-only "
          "overhead. These counts do not measure quota or billing.")
@@ -34,6 +35,18 @@ def identifier(value):
     return value
 
 
+def provider_fields(row):
+    """Keep installed agent IDs and opaque model selectors, including client defaults."""
+    agent, model = identifier(row["agent"]), row.get("model")
+    if agent.startswith("-"):
+        raise ValueError("Invalid agent ID")
+    if model is not None and (not isinstance(model, str) or not 1 <= len(model) <= 256
+                              or model.startswith("-") or not model.isprintable()
+                              or any(c.isspace() for c in model)):
+        raise ValueError("Invalid model selector")
+    return dict(agent=agent, model=model)
+
+
 def receipt(raw):
     """Accept an Orca worker-start receipt or its minimal transport-safe projection."""
     if "result" in raw:
@@ -46,11 +59,13 @@ def receipt(raw):
                     if e["kind"] == "terminal" and e.get("role") == "agent"]
         if len(sessions) > 1:
             raise ValueError("Ambiguous worker session")
-        raw = dict(result, **result["launch"]["effective"], worktreeId=workspace,
+        effective = result["launch"]["effective"]
+        raw = dict(agent=effective["agent"], model=effective.get("model"), worktreeId=workspace,
+                   taskId=result["taskId"], dispatchId=result["dispatchId"],
                    runId=result.get("serverRunId") or result["runId"], homeRunId=result["runId"],
                    sessionId=sessions[0] if sessions else None)
-    row = {k: identifier(raw[k]) for k in ("runId", "taskId", "dispatchId", "agent", "model")}
-    return dict(row, homeRunId=identifier(raw.get("homeRunId", row["runId"])),
+    row = {k: identifier(raw[k]) for k in ("runId", "taskId", "dispatchId")}
+    return dict(row, **provider_fields(raw), homeRunId=identifier(raw.get("homeRunId", row["runId"])),
                 worktreeId=raw["worktreeId"], sessionId=raw.get("sessionId"))
 
 
@@ -107,7 +122,8 @@ def terminal_worker(db, row):
     require(workspace == row["worktreeId"] and cwd == workspace.split("::", 1)[1]
             and model == row["model"] and log.is_absolute() and log.name.startswith("rollout-")
             and log.name.endswith("-" + identifier(native) + ".jsonl")
-            and log.parents[3].name == "sessions", "unverified terminal provider session")
+            and len(log.parents) > 3 and log.parents[3].name == "sessions",
+            "unverified terminal provider session")
     require(effort in EFFORTS and start, "unconfirmed terminal launch")
     return dict(row, native=native, log=log, settled=state == "completed" and end is not None,
                 effort=effort, start=milliseconds(start), end=milliseconds(end))
@@ -200,7 +216,7 @@ def link_turns(db, workers):
             "unassigned provider turns")
     for worker in workers.values():
         worker["complete"] = all(journal[t] is not None for t in worker["turns"])
-        if len(worker["admittedEfforts"]) == 1:
+        if agent == "claude" and len(worker["admittedEfforts"]) == 1:
             effort = next(iter(worker["admittedEfforts"]))
             if effort in EFFORTS:
                 worker["verifiedEffort"] = effort
@@ -208,6 +224,7 @@ def link_turns(db, workers):
 
 
 def tokens(data, agent):
+    require(agent in SOURCES, "unsupported provider")
     if agent == "claude":
         cached = data.get("cache_read_input_tokens")
         write = data.get("cache_creation_input_tokens")
@@ -267,9 +284,12 @@ def codex(home, native, cwd, turns, terminal=None):
                 require(not terminal, "unlinked terminal turn")
                 continue
             if record["type"] == "turn_context":
-                require(body["model"] == turns[turn]["model"] and body["cwd"] == cwd,
+                worker = turns[turn]
+                require(body["model"] == worker["model"] and body["cwd"] == cwd,
                         "wrong Codex context")
                 require(not terminal or body.get("effort") == terminal["effort"], "unverified terminal effort")
+                if not terminal:
+                    worker.setdefault("contextEfforts", set()).add(body.get("effort"))
                 confirmed.add(turn)
             else:
                 require(body["thread_id"] == native, "wrong Codex usage owner")
@@ -282,6 +302,14 @@ def codex(home, native, cwd, turns, terminal=None):
         require(turns and turns.keys() == confirmed, "missing terminal turn context")
         terminal.update(turns=confirmed, complete=terminal["settled"] and finished == confirmed,
                         verifiedEffort=terminal["effort"])
+    else:
+        # Admission alone cannot establish Codex effort. All observed contexts must agree.
+        for worker in turns.values():
+            observed = worker.get("contextEfforts", set())
+            if len(observed) == 1 and observed == worker.get("admittedEfforts") and worker["turns"] <= confirmed:
+                effort = next(iter(observed))
+                if effort in EFFORTS:
+                    worker["verifiedEffort"] = effort
     return {t: counts for t, counts in totals.items() if t in confirmed}
 
 
@@ -312,12 +340,11 @@ def claude(home, native, cwd, turns):
 
 
 def result(row, counts=None, reason=None):
-    data = {k: row[k] for k in ("runId", "taskId", "agent", "model")}
+    data = dict(runId=row["runId"], taskId=row["taskId"], **provider_fields(row))
     data.update(rootDispatchId=row.get("rootDispatchId", row["dispatchId"]),
                 status="unknown", source=None, reason=reason, **add([]))
-    if counts and counts["totalTokens"] is not None:
-        data.update(counts, source=("codex.turn_token_usage" if row["agent"] == "codex"
-                                    else "claude.message.usage"),
+    if data["agent"] in SOURCES and data["model"] is not None and counts and counts["totalTokens"] is not None:
+        data.update(counts, source=SOURCES[data["agent"]],
                     status="measured" if row["complete"] else "partial",
                     reason=None if row["complete"] else "turn in progress")
         if row.get("verifiedEffort") and row["complete"]:
@@ -328,17 +355,17 @@ def result(row, counts=None, reason=None):
 def remote_row(key, row):
     """Validate a host's dispatch counters and discard any untrusted free text or extra fields."""
     try:
-        worker = {k: identifier(row[k]) for k in ("runId", "rootDispatchId", "taskId", "agent", "model")}
-        worker.update(dispatchId=identifier(key), complete=row["status"] == "measured")
+        worker = {k: identifier(row[k]) for k in ("runId", "rootDispatchId", "taskId")}
+        worker.update(provider_fields(row), dispatchId=identifier(key), complete=row["status"] == "measured")
         if "verifiedEffort" in row:
-            require(worker["complete"] and worker["agent"] in ("claude", "codex")
+            require(worker["complete"] and worker["agent"] in SOURCES
                     and row["verifiedEffort"] in EFFORTS, "invalid provider effort")
             worker["verifiedEffort"] = row["verifiedEffort"]
         if row["status"] == "unknown":
-            require(all(row.get(k) is None for k in FIELDS), "unexpected counts")
+            require(row.get("source") is None and all(row.get(k) is None for k in FIELDS), "unexpected counts")
             return result(worker, reason="remote counters unavailable")
-        require(row["status"] in ("partial", "measured") and row["agent"] in ("codex", "claude")
-                and type(row["totalTokens"]) is int, "invalid usage status")
+        require(row["status"] in ("partial", "measured") and worker["agent"] in SOURCES
+                and worker["model"] is not None and type(row["totalTokens"]) is int, "invalid usage status")
         # Remote inputs, unlike raw Claude counters, already include cache reads and writes.
         counts = tokens(dict(input_tokens=row["inputTokens"], output_tokens=row["outputTokens"],
                              total_tokens=row["totalTokens"], cached_input_tokens=row.get("cachedInputTokens"),
@@ -384,6 +411,8 @@ def report(receipts, *, orca_dir=None, follow_ups=False):
     for key, row in rows.items():
         workers = {key: row}
         try:
+            require(row["agent"] in SOURCES, "no usage reader for this agent")
+            require(row["model"] is not None, "no model selected")
             base = Path(orca_dir) if orca_dir is not None else orca_data()
             with database(base / "orchestration.db") as db:
                 chain_rows = chain(db, row)
