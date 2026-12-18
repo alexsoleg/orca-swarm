@@ -8,7 +8,7 @@
 
 ## Which tool should I use?
 
-**Orca Swarm can run OpenAI Codex and Anthropic Claude Code on the same task using each provider’s own account and quota.** Antigravity Swarm can mix models from the Antigravity model picker. Its workers stay inside Antigravity.
+**Orca Orchestration can start any agent enabled on the worker host.** Orca Swarm currently routes work automatically between **OpenAI Codex and Anthropic Claude Code**, using each provider’s own account and quota. Antigravity Swarm can mix models from its own model picker.
 
 For a **manual assignment**, use Orca Orchestration. For **automatic routing across providers**, use Orca Swarm. For a **live discussion on a shared board**, use Antigravity Swarm.
 
@@ -19,6 +19,7 @@ Yellow means you supply the workflow or script. White means the guides do not es
 | What can I do? | 🐋 Orca Swarm | Orca Orchestration | Antigravity Swarm |
 |:---|:---|:---|:---|
 | **Run Codex and Claude Code together through their own accounts** | 🟢 **Automatic routing** | 🟢 Assign each worker | 🔴 Antigravity picker only |
+| **Start any agent enabled on the Orca host** | 🔴 Codex and Claude Code only | 🟢 Any enabled Orca agent | 🔴 Antigravity only |
 | Choose different models for different roles | 🟢 Role rules | 🟢 Per worker | 🟢 From the picker |
 | **Size the team using both providers’ remaining quota** | 🟢 Automatic | 🟡 Custom policy | ⚪ Not listed |
 | **Cap workers by host and provider at once** | 🟢 Both limits | 🟡 Custom policy | ⚪ Not listed |
@@ -29,6 +30,8 @@ Yellow means you supply the workflow or script. White means the guides do not es
 | Ask a separate agent to review changes | 🟢 Required | 🟢 By request | 🟢 Verifier |
 | Send a reply outside the shared board | 🟢 Private reply | 🟢 Direct mail | 🔴 Board only |
 | Follow the full team conversation on a live board | 🔴 Summary only | ⚪ Not listed | 🟢 Live board |
+
+**Who can coordinate?** Codex, Claude Code or Antigravity can coordinate an Orca Swarm run. The [worker selector](routes.py) and [launcher](launch.py) only dispatch Codex and Claude Code. To assign a task to another enabled agent, use Orca Orchestration directly. Model and effort controls depend on the agent.
 
 See the [Orca Orchestration guide](https://github.com/stablyai/orca/blob/8c9aa9c66a65da4ba5e756c053d2b9e0c3324d1b/docs/site/content/docs/cli/orchestration.mdx), [Antigravity Swarm documentation](https://antigravity.google/docs/swarm/) and [Orca Swarm instructions](SKILL.md) for details. Comparison checked on 18 December 2026. Features vary by release.
 
