@@ -29,6 +29,13 @@ def require(condition, reason):
         raise Unknown(reason)
 
 
+def check_model(worker, model):
+    # Attribute a contradiction only after establishing the session, turn and workspace.
+    if model and model != worker["model"]:
+        worker["conflict"] = "model"
+    require(model == worker["model"], "missing or different provider model")
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}", value):
         raise ValueError("Invalid worker identifier")
@@ -124,7 +131,7 @@ def terminal_worker(db, row):
             and log.name.endswith("-" + identifier(native) + ".jsonl")
             and len(log.parents) > 3 and log.parents[3].name == "sessions",
             "unverified terminal provider session")
-    require(effort in EFFORTS and start, "unconfirmed terminal launch")
+    require((effort is None or effort in EFFORTS) and start, "unconfirmed terminal launch")
     return dict(row, native=native, log=log, settled=state == "completed" and end is not None,
                 effort=effort, start=milliseconds(start), end=milliseconds(end))
 
@@ -203,19 +210,22 @@ def link_turns(db, workers):
         # agent admission and its exact provider turn to belong to one dispatch window.
         matches = [w for w in workers.values() if (w["start"] is None or w["start"] <= at)
                    and (w["end"] is None or at <= w["end"])]
-        require(len(matches) == 1 and source == "agent" and origin == "host" and model == row["model"],
+        require(len(matches) == 1 and source == "agent" and origin == "host",
                 "ambiguous dispatch admission")
         worker = matches[0]
         worker.setdefault("admittedEfforts", set()).add(effort)
         parts = item.split(":")
         require(len(parts) >= 3 and parts[:2] == [agent, native] and parts[2] in journal
                 and linked.get(parts[2], worker) is worker, "provider turn mismatch")
+        check_model(worker, model)
         worker.setdefault("turns", set()).add(parts[2])
         linked[parts[2]] = worker
     require(linked.keys() == journal.keys() and all(w.get("turns") for w in workers.values()),
             "unassigned provider turns")
     for worker in workers.values():
         worker["complete"] = all(journal[t] is not None for t in worker["turns"])
+        if len(worker["admittedEfforts"] - {None}) > 1:
+            worker["conflict"] = "effort"
         if agent == "claude" and len(worker["admittedEfforts"]) == 1:
             effort = next(iter(worker["admittedEfforts"]))
             if effort in EFFORTS:
@@ -285,9 +295,12 @@ def codex(home, native, cwd, turns, terminal=None):
                 continue
             if record["type"] == "turn_context":
                 worker = turns[turn]
-                require(body["model"] == worker["model"] and body["cwd"] == cwd,
-                        "wrong Codex context")
-                require(not terminal or body.get("effort") == terminal["effort"], "unverified terminal effort")
+                require(body["cwd"] == cwd, "wrong Codex context")
+                check_model(worker, body["model"])
+                if terminal and terminal["effort"] is not None and body.get("effort") != terminal["effort"]:
+                    if body.get("effort"):
+                        worker["conflict"] = "effort"
+                    raise Unknown("unverified terminal effort")
                 if not terminal:
                     worker.setdefault("contextEfforts", set()).add(body.get("effort"))
                 confirmed.add(turn)
@@ -306,6 +319,8 @@ def codex(home, native, cwd, turns, terminal=None):
         # Admission alone cannot establish Codex effort. All observed contexts must agree.
         for worker in turns.values():
             observed = worker.get("contextEfforts", set())
+            if len((observed | worker.get("admittedEfforts", set())) - {None}) > 1:
+                worker["conflict"] = "effort"
             if len(observed) == 1 and observed == worker.get("admittedEfforts") and worker["turns"] <= confirmed:
                 effort = next(iter(observed))
                 if effort in EFFORTS:
@@ -331,7 +346,10 @@ def claude(home, native, cwd, turns):
                 continue
             require(turn in turns, "unlinked Claude turn")
             msg = row["message"]
-            require(msg["model"] == turns[turn]["model"] and msg["id"], "wrong Claude model")
+            require(not row.get("isApiErrorMessage") and msg.get("model") != "<synthetic>",
+                    "Claude usage unavailable for an error message")
+            require(msg["id"], "missing Claude message ID")
+            check_model(turns[turn], msg["model"])
             counts = tokens(msg["usage"], "claude")
             # One API message may be repeated once per streamed content block.
             previous = messages.setdefault(msg["id"], (turn, counts))
@@ -343,6 +361,8 @@ def result(row, counts=None, reason=None):
     data = dict(runId=row["runId"], taskId=row["taskId"], **provider_fields(row))
     data.update(rootDispatchId=row.get("rootDispatchId", row["dispatchId"]),
                 status="unknown", source=None, reason=reason, **add([]))
+    if row.get("conflict") in ("model", "effort"):
+        data["conflict"] = row["conflict"]
     if data["agent"] in SOURCES and data["model"] is not None and counts and counts["totalTokens"] is not None:
         data.update(counts, source=SOURCES[data["agent"]],
                     status="measured" if row["complete"] else "partial",
@@ -357,6 +377,10 @@ def remote_row(key, row):
     try:
         worker = {k: identifier(row[k]) for k in ("runId", "rootDispatchId", "taskId")}
         worker.update(provider_fields(row), dispatchId=identifier(key), complete=row["status"] == "measured")
+        if "conflict" in row:
+            require(worker["agent"] in SOURCES and row["conflict"] in ("model", "effort"),
+                    "invalid provider conflict")
+            worker["conflict"] = row["conflict"]
         if "verifiedEffort" in row:
             require(worker["complete"] and worker["agent"] in SOURCES
                     and row["verifiedEffort"] in EFFORTS, "invalid provider effort")

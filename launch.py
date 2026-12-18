@@ -53,7 +53,7 @@ def prepare(path, plan, worker, doc, args):
             cmd += ["--" + key, worker[key]]
     cmd += ["--spec-file", str(folder / "task.md"), "--full", "--json"]
     guard = ('First run test "$CLAUDE_CODE_DISABLE_ADVISOR_TOOL" = 1 and stop if it fails. '
-             if worker["agent"] == "claude" else "")
+             if worker["agent"] in routes.CLAUDE_CLIENTS else "")
     task = (f"{text}\n\nSwarm assignment {name}, {doc['run']}. Requested {board.assignment(worker)}. "
             f"{guard}Before work verify git rev-parse HEAD equals {args.base}. "
             "Stop and report any mismatch. No delegation, advisors, commits, pushes or unrelated edits. "
@@ -78,14 +78,14 @@ def identify(response, run, worker, existing):
         expected = "swarm-" + run[4:12] + "-" + worker["task"]
         require(Path(workspace).name == expected, "unexpected fresh workspace")
     info = verify.receipt({"workers": [worker]}, response, run, existing or workspace,
-                          worker["agent"], allow_starting=True)
+                          worker["agent"], allow_starting=True, track_only=True)
     remote = worker["host"] != "local"
     server_run = result.get("serverRunId") if remote else run
     require(isinstance(server_run, str) and re.fullmatch(r"run_[\w-]+", server_run), "missing execution run")
-    blocked = result["state"] == "starting"
+    blocked = result["state"] == "starting" or info["extraSettings"]
     return dict(state="blocked" if blocked else "active", workspace=workspace,
                 dispatch=info["dispatch"], task=info["task"], executionRun=server_run, launchAgent=info["agent"],
-                stopReason="start-blocked" if blocked else None)
+                effectiveModel=info["model"], extraSettings=info["extraSettings"], stopReason="start-blocked" if blocked else None)
 
 
 def start(path, run, worker, existing, prepared):
@@ -104,6 +104,10 @@ def start_reserved(path, run, worker, existing, prepared):
         folder.mkdir(mode=0o700)
         board.atomic(folder / "task.md", task)
         with (folder / "receipt.json").open("x", encoding="utf-8") as out, (folder / "error.log").open("x", encoding="utf-8") as err:
+            # The worker may have waited in the pool or for the reservation lock.
+            if worker.get("quotaSource") != "slots" and "checkedAt" in worker:
+                age = time.time() - worker["checkedAt"] + worker["ageSeconds"]
+                require(0 <= age <= routes.MAX_AGE, "stale quota reading before dispatch")
             # Only a successfully spawned CLI can have submitted work.
             with subprocess.Popen(cmd, stdout=out, stderr=err) as proc:
                 started = True
@@ -191,7 +195,7 @@ def launch(args):
             board.event(doc, "chair", "assigned", name + " · " + w["host"], to=name)
         board.atomic(path / f"wave-{len(doc['events'])}.json", json.dumps(plan, indent=2))
     with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = [pool.submit(start, path, before["run"], w, args.existing, p)
+        jobs = [pool.submit(start, path, before["run"], dict(w, checkedAt=plan["checkedAt"]), args.existing, p)
                 for w, p in zip(plan["workers"], prepared)]
         results = [job.result() for job in jobs]
     print(json.dumps(results))

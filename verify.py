@@ -13,7 +13,7 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def receipt(plan, response, run, workspace, agent, slot=None, *, allow_starting=False):
+def receipt(plan, response, run, workspace, agent, slot=None, *, allow_starting=False, track_only=False):
     require(response.get("ok") is True, "launch failed or uncertain")
     r = response["result"]
     ready = r["state"] == "ready" and r["stage"] == "input_accepted"
@@ -27,7 +27,7 @@ def receipt(plan, response, run, workspace, agent, slot=None, *, allow_starting=
     for settings in (requested, effective):
         require(isinstance(settings, dict) and settings.get("agent") == agent,
                 "missing or changed launch agent")
-        require(settings.keys() <= {"agent", "model", "effort"}, "unexpected launch settings")
+    # Extra provider metadata does not change the dispatch identity. Never treat it as approval.
     for key in ("model", "effort"):
         wanted = expected[0][key]
         # A client default may be resolved by Orca, but was never an explicit request.
@@ -35,8 +35,13 @@ def receipt(plan, response, run, workspace, agent, slot=None, *, allow_starting=
         actual = effective.get(key)
         require(actual is None or isinstance(actual, str) and actual.strip(), "invalid effective " + key)
         require(wanted is None or actual == wanted, "missing or changed effective " + key)
+    unexpected = any(s.keys() - {"agent", "model", "effort"} for s in (requested, effective))
+    if "fable" in str(effective.get("model")).lower():
+        unexpected |= agent != "claude" or "fable" not in str(expected[0]["model"]).lower()
+    require(track_only or not unexpected, "unverified launch settings or unexpected Fable default")
     require(r["taskId"] and r["dispatchId"], "missing task or dispatch")
     return dict(agent=agent, model=effective.get("model"), effort=effective.get("effort"),
+                extraSettings=unexpected,
                 task=r["taskId"], dispatch=r["dispatchId"])
 
 

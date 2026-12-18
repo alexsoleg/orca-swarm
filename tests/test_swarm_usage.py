@@ -280,6 +280,12 @@ class Usage(unittest.TestCase):
         self.assertEqual(usage.remote_row("x0", measured)["verifiedEffort"], "high")
         with self.assertRaises(ValueError):
             usage.remote_row("x0", dict(measured, verifiedEffort="invalid"))
+        self.orca.execute("""UPDATE worker_dispatches SET start_options =
+            json_remove(start_options, '$.launch.effective.effort') WHERE dispatch_id='x0'""")
+        self.orca.commit()
+        defaulted = self.report(self.codex)["dispatches"]["x0"]
+        self.assertEqual(defaulted["totalTokens"], 56)
+        self.assertNotIn("verifiedEffort", defaulted)
         for change in ("UPDATE worker_terminal_resources SET origin_dispatch_id='other'",
                        "UPDATE worker_terminal_resources SET terminal_handle='other'",
                        "UPDATE dispatch_contexts SET assignee_handle='terminal' WHERE id='c0'",
@@ -333,6 +339,36 @@ class Usage(unittest.TestCase):
                 self.assertEqual(row["totalTokens"], 56)
                 self.assertNotIn("verifiedEffort", row)
                 self.assertNotIn("verifiedEffort", usage.remote_row("x0", row))
+
+                self.assertEqual(row.get("conflict"), "effort" if actual == "low" else None)
+                self.assertEqual(usage.remote_row("x0", row).get("conflict"), row.get("conflict"))
+
+    def test_linked_provider_contradictions_are_distinct_from_missing_data(self):
+        path, = self.root.glob("sessions/*/*/*/*.jsonl")
+        records = path.read_text().splitlines()
+        context = json.loads(records[1])
+        context["payload"]["model"] = "different"
+        records[1] = json.dumps(context)
+        path.write_text("\n".join(records) + "\n")
+        row = self.report(self.codex)["dispatches"]["x0"]
+        self.assertEqual(row["status"], "unknown")
+        self.assertEqual(usage.remote_row("x0", row)["conflict"], "model")
+        with self.assertRaises(ValueError):
+            usage.remote_row("x0", dict(row, conflict="opaque"))
+        path.unlink()
+        self.assertNotIn("conflict", self.report(self.codex)["dispatches"]["x0"])
+
+    def test_api_error_is_not_a_substituted_model_on_follow_up(self):
+        path = self.root / "projects/-tmp-swarm-test/native-c.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for name, api_error, expected in (("<synthetic>", False, None), ("other", True, None),
+                                          ("other", False, "model")):
+            records[6]["message"]["model"] = name
+            records[6]["isApiErrorMessage"] = api_error
+            path.write_text("".join(json.dumps(r) + "\n" for r in records))
+            report = self.report(self.claude, follow_ups=True)["dispatches"]
+            self.assertEqual(report["c1"]["status"], "unknown")
+            self.assertEqual(report["c1"].get("conflict"), expected)
 
     def test_import_allowlist_and_integrity(self):
         measured = self.report(self.claude)["dispatches"]["c0"]

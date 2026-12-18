@@ -88,12 +88,16 @@ def snapshot(path):
 
 
 @contextmanager
-def edit(path, initial=None, wake=True):
+def edit(path, initial=None, wake=True, *, skip_closed=False):
     path = Path(path)
     private(path)
     with (path / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         doc = snapshot(path) if initial is None else initial
+        if skip_closed and doc["closed"]:
+            # An alert can race with closure between diagnosis and acquiring this lock.
+            yield None
+            return
         require(not doc["closed"], "board closed")
         yield doc
         atomic(path / "state.json", json.dumps(doc, ensure_ascii=False))
@@ -157,7 +161,7 @@ def reconcile(path, name, request=None):
         event(doc, name, m["state"], "Verified saved launch receipt")
 
 
-def resolve_absent(path, name, proof):
+def resolve_absent(path, name, proof, incomplete=False):
     """Release a dispatchless reservation only on operator-verified non-execution."""
     require(len(proof.strip()) >= 16, "record the specific proof that no worker started")
     with edit(path) as doc:
@@ -175,9 +179,17 @@ def resolve_absent(path, name, proof):
                     "unmatched Orca dispatch, reconcile first")
             receipt = path / ("job-" + name) / "receipt.json"
             if receipt.exists() and receipt.stat().st_size:
-                data = json.loads(receipt.read_text(encoding="utf-8"))
-                require(data.get("ok") is False and not (data.get("result") or {}).get("dispatchId"),
-                        "inspect and reconcile the existing receipt")
+                raw = receipt.read_text(encoding="utf-8")
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    # An interrupted write is never proof. Only the operator can attest non-execution.
+                    require(incomplete and not re.search(r'dispatchId|ctx_|"ok"\s*:\s*true', raw),
+                            "incomplete receipt, recover the mutation or verify non-execution separately")
+                    event(doc, "chair", "incomplete-receipt", name + " · original retained", to="chair")
+                else:
+                    require(data.get("ok") is False and not (data.get("result") or {}).get("dispatchId"),
+                            "inspect and reconcile the existing receipt")
             m.update(state="failed", stopReason=None, updated=time.time())
             event(doc, "chair", "confirmed-no-start", name + " · " + proof, to="chair")
 
@@ -228,11 +240,18 @@ def state(path, name, status, note, waiting=(), reason=None, dispatch=None):
             r = evidence(doc, member)
             require(r["state"] == ("failed" if status == "failed" else "succeeded"), "outcome mismatch")
             if status == "done":
-                info = (r.get("settings") or {}).get("runtime") or {}
-                if not info and member.get("providerEvidence"):
-                    info = member["providerEvidence"]
-                require(all(member[k] is None or info.get(k) == member[k] for k in ("model", "effort")),
-                        "missing or changed runtime model/effort")
+                runtime = (r.get("settings") or {}).get("runtime") or {}
+                proof = member.get("providerEvidence", {})
+                require(not member.get("extraSettings"), "unrecognised launch settings, record unverified")
+                require(not member.get("providerConflict"), "conflicting provider evidence")
+                for key in ("model", "effort"):
+                    # Either source may fill a gap. Neither can override a contradiction.
+                    values = [s[key] for s in (runtime, proof) if s.get(key) is not None]
+                    if member[key] is not None:
+                        require(values and all(v == member[key] for v in values),
+                                "missing or changed runtime model/effort")
+                if member.get("role") != "fable":
+                    require("fable" not in str(runtime.get("model")).lower(), "Fable is advisory only")
         if (member["state"], set(member["waiting"]), member.get("stopReason")) != (status, set(waiting), reason):
             member["epoch"] = member.get("epoch", 0) + 1
         member.update(state=status, updated=time.time(), waiting=list(waiting), stopReason=reason)
@@ -322,8 +341,8 @@ def monitor_alert(path, key, kind, task_ids, message):
                     message += " Orca status: " + ", ".join(summary)
             except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError):
                 message += " Current Orca status unavailable."
-    with edit(path, wake=False) as doc:
-        if any(e.get("key") == "alert:" + key for e in doc["events"]):
+    with edit(path, wake=False, skip_closed=True) as doc:
+        if doc is None or any(e.get("key") == "alert:" + key for e in doc["events"]):
             return False
         if key not in {a["key"] for a in monitor.diagnose(monitor_data(doc))["alerts"]}:
             return False
@@ -407,7 +426,7 @@ def measure(path, imports=()):
             continue
         minimal = dict(runId=m.get("executionRun", doc["run"]), homeRunId=doc["run"],
                        taskId=m["task"], dispatchId=m["dispatch"],
-                       agent=m["agent"], model=m["model"], worktreeId=m["workspace"])
+                       agent=m["agent"], model=m["model"] or m.get("effectiveModel"), worktreeId=m["workspace"])
         if m["host"] == "local":
             local.append(minimal)
         else:
@@ -428,19 +447,38 @@ def measure(path, imports=()):
             seen.add(key)
             rows[key] = row
     report = usage.summarize(rows)
+    chains = {}
+    for entry in rows.values():
+        chains.setdefault(entry["rootDispatchId"], []).append(entry)
     with edit(path, wake=False) as fresh:
         require(fresh["members"] == doc["members"], "board changed, measure again")
         for m in fresh["members"].values():
             stats = report["agents"].get(m.get("dispatch"), {})
             row = rows.get(m.get("dispatch"), {})
             m.pop("providerEvidence", None)
-            if (row.get("status") == "measured" and row.get("verifiedEffort") and m["model"] is not None
+            if (row.get("status") == "measured" and m["model"] is not None
                     and row["agent"] == m["agent"] and row["model"] == m["model"]
                     and m["agent"] in usage.SOURCES and row.get("source") == usage.SOURCES[m["agent"]]):
                 proof = {"model": row["model"]}
-                if m["effort"] is not None:
+                if m["effort"] is not None and row.get("verifiedEffort"):
                     proof["effort"] = row["verifiedEffort"]
                 m["providerEvidence"] = proof
+            # A follow-up cannot undo a contradiction, nor supply missing proof for the root.
+            for entry in chains.get(m.get("dispatch"), []):
+                if m.get("providerConflict"):
+                    break
+                conflict = entry.get("conflict")
+                actual = entry.get("verifiedEffort")
+                if actual and m["effort"] is not None and actual != m["effort"]:
+                    conflict = "effort"
+                if not conflict or m.get(conflict) is None:
+                    continue
+                m["providerConflict"] = {"field": conflict}
+                if conflict == "effort" and actual:
+                    m["providerConflict"]["effort"] = actual
+                if m["state"] == "done":
+                    m.update(state="unverified", updated=time.time(), epoch=m.get("epoch", 0) + 1)
+                event(fresh, "chair", "conflict", m["dispatch"] + " · provider " + conflict + " mismatch", to="chair")
             m.update(totalTokens=stats.get("totalTokens"), usage=stats.get("status", "unknown"))
         atomic(path / "usage.json", json.dumps(report, indent=2))
         event(fresh, "chair", "usage", json.dumps(report["total"]))
@@ -461,6 +499,8 @@ def main():
     settle = commands.add_parser("confirm-no-start", help="only after positively proving no launch occurred")
     settle.add_argument("name")
     settle.add_argument("--proof", required=True)
+    settle.add_argument("--incomplete-receipt", action="store_true",
+                        help="only after separately proving no start when a receipt was cut short")
     drop = commands.add_parser("withdraw", help="explicitly remove deferred work with the reason recorded")
     drop.add_argument("name")
     drop.add_argument("--note", required=True)
@@ -496,7 +536,7 @@ def main():
     elif args.action == "reconcile":
         reconcile(p, args.name, args.request)
     elif args.action == "confirm-no-start":
-        resolve_absent(p, args.name, args.proof)
+        resolve_absent(p, args.name, args.proof, args.incomplete_receipt)
     elif args.action == "usage":
         print(json.dumps(measure(p, args.include)))
     elif args.action == "withdraw":

@@ -134,6 +134,21 @@ class Profiles(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 routes.settings({"agents": data})
 
+    def test_advisor_role_and_isolation_cover_other_clients(self):
+        with self.assertRaises(ValueError):
+            routes.settings({"agents": {"editor-x": slots(review={"model": "claude-fable-5-2"})}})
+        self.data["agents"] = {"claude-agent-teams": slots()}
+        self.installed.append({"id": "claude-agent-teams"})
+        self.write()
+        self.assertFalse(self.plan()["workers"])
+        self.assertTrue(self.plan("--claude-isolated")["workers"])
+
+    def test_implicit_limits_come_from_bundled_profile(self):
+        with patch.dict(routes.DEFAULTS, maxWorkers=2, marginPerWorker=11, perProvider={"codex": 1}):
+            config = routes.settings({})
+            self.assertEqual((config["maxWorkers"], config["marginPerWorker"], config["perProvider"]["codex"]),
+                             (2, 11, 1))
+
     def test_date_is_not_a_minor_release(self):
         catalog = [dict(id="claude-opus-4-20250514"), dict(id="claude-opus-4-1")]
         self.assertEqual(routes.latest(catalog, "claude", "opus", None), "claude-opus-4-1")

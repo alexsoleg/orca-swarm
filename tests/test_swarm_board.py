@@ -402,6 +402,144 @@ class Team(unittest.TestCase):
         with self.assertRaises(ValueError):
             board.post(self.root, "chair", "test", "parse", "k")
 
+    def measured(self, effort):
+        board.measure(self.root)
+        request = json.loads((self.root / "parse.request.json").read_text())
+        response = usage.result(dict(request, complete=True, verifiedEffort=effort),
+                                dict(inputTokens=10, outputTokens=3, totalTokens=13))
+        report = self.root / "report.json"
+        report.write_text(json.dumps(dict(dispatches=dict(ctx_r=response))))
+        board.measure(self.root, [report])
+        return request
+
+    def settle(self, runtime, status="done"):
+        r = dict(taskId="task_r", dispatchId="ctx_r", state="succeeded", workspace=self.ws)
+        self.read_orca_mock.side_effect = [dict(r, runId=self.run),
+            dict(r, runId="run_other", settings={"runtime": runtime})]
+        board.state(self.root, "parse", status, "check", dispatch="ctx_r")
+
+    def test_conflicting_measured_effort_never_settles(self):
+        self.recover()
+        self.measured("low")
+        with self.assertRaisesRegex(ValueError, "conflicting provider"):
+            self.settle(dict(model="sol", effort="high"))
+        self.settle({}, "unverified")
+
+    def test_late_conflict_persists_after_unknown_measurement(self):
+        self.recover()
+        self.settle(dict(model="sol", effort="high"))
+        self.measured("low")
+        board.measure(self.root)
+        member = board.snapshot(self.root)["members"]["parse"]
+        self.assertEqual(member["state"], "unverified")
+        self.assertEqual(member["providerConflict"]["effort"], "low")
+        with self.assertRaisesRegex(ValueError, "conflicting provider"):
+            self.settle(dict(model="sol", effort="high"))
+
+    def test_provider_can_fill_gaps_but_never_override_runtime(self):
+        self.recover()
+        self.measured("high")
+        with self.assertRaisesRegex(ValueError, "changed runtime"):
+            self.settle(dict(model="sol", effort="low"))
+        self.settle(dict(model="sol"))
+
+    def test_wrong_provider_model_blocks_settlement_even_without_counts(self):
+        self.recover()
+        board.measure(self.root)
+        request = json.loads((self.root / "parse.request.json").read_text())
+        response = usage.result(dict(request, conflict="model"))
+        report = self.root / "report.json"
+        report.write_text(json.dumps(dict(dispatches=dict(ctx_r=response))))
+        board.measure(self.root, [report])
+        with self.assertRaisesRegex(ValueError, "conflicting provider"):
+            self.settle(dict(model="sol", effort="high"))
+
+    def test_follow_up_can_disqualify_an_already_settled_worker(self):
+        self.recover()
+        self.settle(dict(model="sol", effort="high"))
+        board.measure(self.root)
+        request = json.loads((self.root / "parse.request.json").read_text())
+        response = usage.result(dict(request, rootDispatchId="ctx_r", taskId="task_child",
+                                     dispatchId="ctx_child", conflict="model"))
+        report = self.root / "report.json"
+        report.write_text(json.dumps(dict(dispatches=dict(ctx_child=response))))
+        board.measure(self.root, [report])
+        member = board.snapshot(self.root)["members"]["parse"]
+        self.assertEqual(member["state"], "unverified")
+        self.assertEqual(member["providerConflict"], {"field": "model"})
+
+    def test_measured_model_only_without_effort(self):
+        with board.edit(self.root) as doc:
+            doc["members"]["parse"]["effort"] = None
+        self.receipt["result"]["launch"]["requested"]["effort"] = None
+        self.recover()
+        self.measured(None)
+        self.settle({})
+
+    def test_effective_default_for_usage_only(self):
+        with board.edit(self.root) as doc:
+            doc["members"]["parse"].update(model=None, effort=None)
+        self.receipt["result"]["launch"]["requested"] = {"agent": "codex"}
+        self.recover()
+        self.assertEqual(self.measured("high")["model"], "sol")
+        member = board.snapshot(self.root)["members"]["parse"]
+        self.assertIsNone(member["model"])
+        self.assertNotIn("providerEvidence", member)
+        self.settle({})
+
+    def test_fable_client_default_is_not_an_ordinary_review(self):
+        worker = dict(self.worker, model=None, effort=None, agent="claude")
+        self.receipt["result"]["launch"] = dict(requested={"agent": "claude"},
+            effective={"agent": "claude", "model": "claude-fable-5-2"})
+        tracked = launch.identify(self.receipt, self.run, worker, None)
+        self.assertEqual(tracked["state"], "blocked")
+        self.assertEqual(tracked["dispatch"], "ctx_r")
+        self.assertTrue(tracked["extraSettings"])
+        with self.assertRaisesRegex(ValueError, "unexpected Fable"):
+            launch.verify.receipt({"workers": [worker]}, self.receipt, self.run, self.ws, "claude")
+
+    def test_launch_extension_keeps_identity_but_not_approval(self):
+        self.receipt["result"]["launch"]["effective"]["newSetting"] = "opaque"
+        self.recover()
+        with self.assertRaisesRegex(ValueError, "unrecognised launch settings"):
+            self.settle(dict(model="sol", effort="high"))
+        self.settle({}, "unverified")
+
+    def test_truncated_receipt_requires_extra_proof_and_no_dispatch_hint(self):
+        self.folder.mkdir()
+        receipt = self.folder / "receipt.json"
+        for raw, incomplete in [('{"ok":', False), ('{"ok":true,', True), ('{"dispatchId":', True),
+                                ('{"ok":true}', True)]:
+            receipt.write_text(raw)
+            self.read_orca_mock.side_effect = [dict(runId=self.run), dict(workers=[])]
+            with self.assertRaises(ValueError):
+                board.resolve_absent(self.root, "parse", "Confirmed by a separate operator", incomplete)
+        receipt.write_text('{"ok":')
+        self.read_orca_mock.side_effect = [dict(runId=self.run), dict(workers=[])]
+        board.resolve_absent(self.root, "parse", "Confirmed CLI exit before sending", True)
+        self.assertEqual(receipt.read_text(), '{"ok":')
+        self.assertEqual(board.snapshot(self.root)["members"]["parse"]["state"], "failed")
+
+    def test_stale_queued_launch_never_calls_cli(self):
+        worker = dict(self.worker, ageSeconds=895, checkedAt=time.time()-10, quotaSource="local")
+        with patch.object(launch.subprocess, "Popen") as start, patch("sys.stderr"):
+            result = launch.start(self.root, self.run, worker, None, (self.folder, "spec", ["fake"]))
+        self.assertFalse(start.called)
+        self.assertEqual(result["state"], "failed")
+
+    def test_monitor_loses_race_with_close_without_writing_or_sending(self):
+        before = board.snapshot(self.root)
+        with board.edit(self.root) as doc:
+            doc["closed"] = True
+        closed = board.snapshot(self.root)
+        with patch.object(board, "snapshot", side_effect=[before, closed]):
+            sent = board.monitor_alert(self.root, "key", "blocked", ["parse"], "old")
+        self.assertFalse(sent)
+        self.assertFalse(self.run_mock.called)
+        self.assertEqual(board.snapshot(self.root), closed)
+        with self.assertRaisesRegex(ValueError, "board closed"), board.edit(self.root):
+            self.fail("closed boards are read-only")
+
     def test_confirmed_absence_rejects_stray_dispatch(self):
         self.read_orca_mock.side_effect = [dict(runId=self.run), dict(workers=[dict(dispatchId="unknown")]),
                                            dict(runId=self.run), dict(workers=[])]

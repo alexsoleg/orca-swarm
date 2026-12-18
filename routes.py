@@ -18,6 +18,7 @@ DEFAULTS = json.loads(Path(__file__).with_name("codex-claude.json").read_text(en
 MAX_AGE = 15 * 60
 RESERVE = 20
 COORDINATOR_EXTRA = 10
+CLAUDE_CLIENTS = ("claude", "claude-agent-teams")
 PROVIDERS = tuple(DEFAULTS["agents"])  # v1 compatibility, never the active allowlist
 
 
@@ -91,7 +92,7 @@ def capacity(row, agent, role, coordinator, now):
         if margins[key] <= 0:
             raise ValueError("reserve reached for " + key)
     return {"weeklyMargin": margins["weekly"], "margin": min(margins.values()),
-            "reserve": reserve, "ageSeconds": max(0, int(age)),
+            "reserve": reserve, "ageSeconds": max(0, age),
             "session": "observed" if "session" in keys else "unknown"}
 
 
@@ -142,8 +143,7 @@ def profiles(raw):
                     raise ValueError("use one native family or one exact model ID")
             if "effort" in spec and not ({"model", "family"} & spec.keys()):
                 raise ValueError("effort requires a model or family")
-            if agent == "claude" and (role == "fable" or spec.get("family") == "fable"
-                                      or "fable" in spec.get("model", "").lower()):
+            if role == "fable" or spec.get("family") == "fable" or "fable" in spec.get("model", "").lower():
                 if role != "fable" or spec.get("family") != "fable":
                     raise ValueError("reserve the fable role for the Fable family")
             if role == "fable" and agent != "claude":
@@ -189,13 +189,13 @@ def settings(raw):
     fields(raw, ("version", "maxWorkers", "marginPerWorker", "perProvider", "hosts", "agents"))
     if integer(raw.get("version", 1)) != 1:
         raise ValueError("unsupported configuration version")
-    maximum = integer(raw.get("maxWorkers", 6), 1)
-    step = integer(raw.get("marginPerWorker", 10), 1)
+    maximum = integer(raw.get("maxWorkers", DEFAULTS["maxWorkers"]), 1)
+    step = integer(raw.get("marginPerWorker", DEFAULTS["marginPerWorker"]), 1)
     if step > 100:
         raise ValueError("marginPerWorker cannot exceed 100 percentage points")
     agents = profiles(raw.get("agents", DEFAULTS["agents"]))
     caps = fields(raw.get("perProvider", {}), agents)
-    caps = {p: integer(caps.get(p, 1 if spec["quota"] == "slots" else 3))
+    caps = {p: integer(caps.get(p, 1 if spec["quota"] == "slots" else DEFAULTS["perProvider"].get(p, 3)))
             for p, spec in agents.items()}
     hosts = raw.get("hosts", {"local": {}})
     if not isinstance(hosts, dict) or not hosts:
@@ -345,17 +345,11 @@ def select(role, count, coordinator, limits, catalogs, now, claude_isolated=Fals
     pinned = pinned or {}
     if any(t not in tasks or p not in eligible for t, p in pinned.items()):
         raise ValueError("invalid task assignment")
-    observed = {p: [m["totalTokens"] for m in (members or {}).values()
-                    if m.get("agent") == p and m.get("role") == role
-                    and m.get("state") == "done" and m.get("usage") == "measured"
-                    and type(m.get("totalTokens")) is int] for p in eligible}
-    compare = len(observed) >= 2 and all(observed.values())
-    tie = {p: sum(v) if compare else 0 for p, v in observed.items()}
     step = config["marginPerWorker"]
     budgets, info = {}, {}
     for agent in eligible:
         try:
-            if agent == "claude" and not claude_isolated:
+            if agent in CLAUDE_CLIENTS and not claude_isolated:
                 raise ValueError("advisor suppression not confirmed")
             budget = config["perProvider"][agent]
             if profiles[agent]["quota"] == "metered":
@@ -398,11 +392,21 @@ def select(role, count, coordinator, limits, catalogs, now, claude_isolated=Fals
         if options:
             candidates[host] = options
 
+    # Compare only viable metered agents with native readers. Other agents have no comparable counts.
+    measured = {p for opts in candidates.values() for p in opts
+                if profiles[p]["quota"] == "metered" and p in ("codex", "claude")}
+    observed = {p: [m["totalTokens"] for m in (members or {}).values()
+                    if m.get("agent") == p and m.get("role") == role
+                    and m.get("state") == "done" and m.get("usage") == "measured"
+                    and type(m.get("totalTokens")) is int] for p in measured}
+    compare = len(observed) >= 2 and all(observed.values())
+    tie = {p: sum(v) for p, v in observed.items()} if compare else {}
+
     def rank(agent, assigned):
         used = active[agent] + assigned
         margin = info[agent]["margin"]
         return (margin is not None, margin - step * used if margin is not None else -used,
-                -used, -tie[agent], agent != coordinator)
+                -used, agent in tie, -tie.get(agent, 0), agent != coordinator)
 
     ordered = tasks or list(range(min(count, remaining)))
     matches = allocate(ordered, pinned, candidates, free, budgets, rank, role == "code", remaining)
@@ -416,7 +420,7 @@ def select(role, count, coordinator, limits, catalogs, now, claude_isolated=Fals
     return dict(role=role, requested=requested, workers=workers, skipped=skipped, projectId=project,
                 assignments=dict(pinned),
                 measuredTieBreak=tie if compare else None, deferred=requested - len(workers),
-                deferredTasks=[t for t in tasks if t not in admitted], checkedAt=int(now))
+                deferredTasks=[t for t in tasks if t not in admitted], checkedAt=now)
 
 
 def main():
@@ -447,7 +451,7 @@ def main():
         args.busy.extend(p for p in configured if p != args.agent)
     eligible = [p for p, a in configured.items() if args.role in a["roles"] and p not in args.busy]
     pinned = assignments(args.assign, args.tasks, eligible)
-    providers = [p for p in eligible if p != "claude" or args.claude_isolated]
+    providers = [p for p in eligible if p not in CLAUDE_CLIENTS or args.claude_isolated]
     targets, skipped = discover(config, args.project, providers, args.host, args.role)
     limits = {}
     if any(configured[p]["quota"] == "metered" for p in providers):

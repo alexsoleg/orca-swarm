@@ -62,6 +62,14 @@ class Waves(unittest.TestCase):
         members = {p: dict(state="done", role="code", agent=p, host="local", usage="measured", totalTokens=n)
                    for p, n in (("claude", 10), ("codex", 5))}
         self.assertEqual(self.plan(count=1, members=members)["workers"][0]["agent"], "codex")
+        cfg = json.loads((SKILL / "agents.example.json").read_text())
+        mixed = self.plan(count=1, config=cfg, members=members)
+        self.assertEqual(mixed["measuredTieBreak"], {"claude": 10, "codex": 5})
+        self.assertEqual(mixed["workers"][0]["agent"], "codex")
+        cfg["agents"]["other"] = dict(quota="metered", roles=dict(code={}))
+        self.limits["other"] = usage("other", 20)
+        self.models["other"] = []
+        self.assertEqual(self.plan(count=1, config=cfg, members=members)["workers"][0]["agent"], "codex")
         members["codex"]["usage"] = "partial"
         self.assertEqual(self.plan(count=1, members=members)["workers"][0]["agent"], "claude")
 

@@ -16,20 +16,20 @@ For a **manual assignment**, use Orca Orchestration. For **automatic routing acr
 
 Yellow means you supply the workflow or script. White means the guides do not establish support. Scroll sideways on narrow screens.
 
-| What can I do? | 🐋 Orca Swarm | Orca Orchestration | Antigravity Swarm |
+| What can I do? | 🐋 Orca Swarm | Antigravity Swarm | Orca Orchestration |
 |:---|:---|:---|:---|
-| **Run Codex and Claude Code together through their own accounts** | 🟢 **Automatic routing** | 🟢 Assign each worker | 🔴 Antigravity picker only |
-| **Select other enabled Orca agents** | 🟢 By configuration | 🟢 Any enabled Orca agent | 🔴 Antigravity only |
-| Choose different models for different roles | 🟢 Role rules | 🟢 Per worker | 🟢 From the picker |
-| **Size the team from Codex and Claude quota** | 🟢 Automatic | 🟡 Custom policy | ⚪ Not listed |
-| **Cap workers by host and provider at once** | 🟢 Both limits | 🟡 Custom policy | ⚪ Not listed |
-| **Count tokens by task, agent and provider** | 🟢 Codex and Claude | 🟡 Custom reporting | ⚪ Not listed |
-| **Detect circular waits between workers** | 🟢 Tracked waits | 🟡 Custom monitor | ⚪ Not listed |
-| **Check the reviewed commit and diff before and after tests** | 🟢 SHA-256 check | 🟡 Custom check | ⚪ Not listed |
-| Give each author a separate working copy | 🟢 Git worktrees | 🟢 Git worktrees | 🟢 Optional |
-| Ask a separate agent to review changes | 🟢 Required | 🟢 By request | 🟢 Verifier |
-| Send a reply outside the shared board | 🟢 Private reply | 🟢 Direct mail | 🔴 Board only |
-| Follow the full team conversation on a live board | 🔴 Summary only | ⚪ Not listed | 🟢 Live board |
+| **Mix providers in one team** | 🟢 **Route across enabled Orca agents** | 🔴 Antigravity picker only | 🟢 Assign each worker |
+| Run Codex and Claude Code with their own accounts | 🟢 Supplied profile | 🔴 Antigravity only | 🟢 Manual setup per worker |
+| Choose a model by role | 🟢 Role rules | 🟢 From the picker | 🟢 Per worker |
+| **Size the team from Codex and Claude quota** | 🟢 Automatic | ⚪ Not listed | 🟡 Custom policy |
+| **Limit workers by host and agent ID** | 🟢 Both limits | ⚪ Not listed | 🟡 Custom policy |
+| **Count tokens by task and agent** | 🟢 Codex and Claude | ⚪ Not listed | 🟡 Custom reporting |
+| **Detect circular waits** | 🟢 Tracked waits | ⚪ Not listed | 🟡 Custom monitor |
+| **Check the reviewed commit and diff before and after tests** | 🟢 SHA-256 check | ⚪ Not listed | 🟡 Custom check |
+| Give each author a working copy | 🟢 Git worktrees | 🟢 Optional | 🟢 Git worktrees |
+| Get a separate review | 🟢 Required | 🟢 Verifier | 🟢 By request |
+| Reply privately to a worker | 🟢 Direct mail | 🔴 Board only | 🟢 Direct mail |
+| Follow the full conversation on a live board | 🔴 Summary only | 🟢 Live board | ⚪ Not listed |
 
 **Which agents can I use?** The [selector](routes.py) checks your approved list against agents installed on each host. The [launcher](launch.py) uses the agent’s defaults or requests an explicit model and effort where supported. See [which agents have been tested](#limitations-and-test-coverage).
 
@@ -39,7 +39,7 @@ See the [Orca Orchestration guide](https://github.com/stablyai/orca/blob/8c9aa9c
 
 The coordinator needs macOS or Linux, Git, Python 3.9 or later and a running [Orca](https://github.com/stablyai/orca) session. Sign in to the providers you want to use. Never put credentials in the agent profile. Make sure Orca’s native `orca-cli` and `orchestration` guides are available.
 
-For Claude Code, verify `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` in each selected worktree before passing `--claude-isolated`. Otherwise the selector skips Claude. If you prepare a worktree with `verify.py isolate`, launch one task at a time with `--existing`. See [worktree setup](SKILL.md#placement).
+For Claude Code and Claude Agent Teams, verify `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` in each selected worktree before passing `--claude-isolated`. Otherwise the selector skips Claude. If you prepare a worktree with `verify.py isolate`, launch one task at a time with `--existing`. See [worktree setup](SKILL.md#placement).
 
 Clone the repository into a directory you intend to keep.
 
@@ -111,13 +111,15 @@ The [Codex and Claude profile](codex-claude.json) provides the following default
 | Advice on a difficult decision | Claude Fable, in a separate consultation |
 | Focused reading | Claude Haiku |
 
-### Add another agent
+### Add or replace agents
 
-1. Run `"$ORCA_CLI_COMMAND" agent installed --environment local --json` inside Orca. For a paired host, use its exact environment ID instead of `local`.
+1. Run `"$ORCA_CLI_COMMAND" agent installed --environment local --json` inside Orca. If the variable is unset, use `orca` on macOS, `orca-ide` on Linux or `orca-dev` in a development checkout. For a paired host, use its exact environment ID instead of `local`.
 2. Copy an example to `~/.config/orca-swarm/config.json` or pass a private file with `--config`. An explicit file takes precedence. An `agents` map replaces the default team. Omitting it uses the Codex and Claude profile for compatibility.
 3. Use the exact agent ID as a key and grant only the roles you want. An empty role object uses the agent’s own model and effort settings. To request a specific model, use `{"model":"exact-catalogue-id"}` and optionally add `"effort":"high"`. Explicit settings must be confirmed by Orca.
 
-This example assigns two roles to a single agent. Replace `copilot` with an enabled agent ID to use a different worker.
+To **add** an agent, insert its entry into your existing `agents` map and set its cap under `perProvider`. See [the four-agent example](agents.example.json) for the complete file.
+
+To **replace the team** with Copilot alone, use the following profile. A reviewer still needs a fresh session independent of the author.
 
 ```json
 {
@@ -140,7 +142,7 @@ python3 -B routes.py code --coordinator codex --config agents.example.json \
 
 Repeat `--assign TASK=AGENT` to fix more choices. If a requested agent is unavailable, the task waits. An applied assignment follows a deferred task until you change it or withdraw the task. Use `--agent ID` to restrict the entire round. The [operator guide](SKILL.md) explains how to verify the plan before starting workers.
 
-**Quota policies.** Use `metered` for providers with compatible Orca usage windows. Codex and Claude require it. A missing or stale reading blocks that route. Use `slots` for other agents when you want an explicit concurrency cap without a quota estimate. Slots default to one per agent. A slot never establishes that an account has tokens left.
+**Quota policies.** Use `metered` for providers with compatible Orca usage windows. The `codex` and `claude` IDs require it. A missing or stale reading blocks that route. Use `slots` for other agents when you want an explicit concurrency cap without a quota estimate. Slots default to one per agent. A slot never establishes that an account has tokens left.
 
 ## Capacity and remote hosts
 
@@ -157,7 +159,7 @@ The bundled profile uses **local execution with up to six workers and three per 
 
 Replace the placeholder IDs with verified Orca environment IDs and check that every host has the same base commit. The selector can use an authorised remote host to include more providers even when local slots are free. Use `--host local` to keep work on this machine. Remote routing assumes the hosts share the coordinator’s measured provider accounts, so adding machines does not multiply quota. Transferring changes and usage reports requires an authorised connection.
 
-For metered agents the selector reserves 20 percentage points of quota, plus 10 more for the coordinator’s provider. When two providers have equal headroom and active worker counts, measured usage for the same role can break the tie. This estimates capacity. Actual token usage depends on the work.
+For metered agents the selector reserves 20 percentage points of quota, plus 10 more for the coordinator’s provider. When Codex and Claude have equal headroom and active worker counts, measured usage for the same role can break the tie. Adding agents without token counters does not disable that comparison. This estimates capacity. Actual token usage depends on the work.
 
 ## Results and privacy
 
@@ -171,17 +173,21 @@ Cover illustration generated with ImageGen.
 
 ## Limitations and test coverage
 
-| Agent or feature | Evidence | What remains unverified |
+🟢 **Live worker** · 🟡 **Dry run only** · ⚪ **Simulated only**
+
+| Agent | Strongest evidence | What remains unverified |
 |---|---|---|
-| Codex | 🟢 Live Orca workers completed coding, messaging and test tasks. | Other model IDs and every remote topology. |
-| Claude Code | 🟢 Live local workers completed coding and independent review. | Unattended startup on every paired host. |
-| Antigravity | 🟡 The installed Orca agent was selected in a dry run with a prepared Git project. | A live assignment through this selector, its completion receipt and token accounting. |
-| GitHub Copilot | 🟡 The installed Orca agent was selected in the same dry run. | A live assignment through this selector, its completion receipt and token accounting. |
-| Other enabled Orca agents | ⚪ Synthetic tests cover arbitrary IDs, optional model and effort, scheduling, launch and settlement. | Each client’s real launch, sign-in flow, permissions, model controls and receipts. |
+| Claude Code | 🟢 The configurable workflow launched a local Sonnet coding task, verified completion and measured tokens. The earlier workflow also ran independent reviews. | Other roles on the configurable workflow and unattended startup on every paired host. |
+| Codex | 🟢 The earlier two-agent workflow completed live local and remote tasks, messaging and tests. | A live task through the configurable selector. |
+| Antigravity | 🟡 The selector assigned an installed agent to a task in a dry run. | Live launch, completion and token counts. |
+| GitHub Copilot | 🟡 The same dry run selected Copilot for a second task. | Live launch, completion and token counts. |
+| Other enabled Orca agents | ⚪ Simulated responses cover additional IDs, optional model and effort settings, scheduling, launch and completion. | Real sign-in, permissions, model controls and receipts for each client. |
 
-The live Codex and Claude runs used the original two-agent workflow. We ran the local test suite on macOS with Python 3.9 and 3.14 and on Linux with Python 3.10. Orca 1.4.312 was used for local discovery. Tests of the configurable selector include simulated Orca responses. A successful dry run confirms a plan, without proving that the chosen agent can start or finish the task.
+We ran the local test suite on macOS with Python 3.9 and 3.14 and on Linux with Python 3.10. Orca 1.4.312 was used for local discovery. Tests of the configurable selector include simulated Orca responses. A successful dry run confirms a plan, without proving that the chosen agent can start or finish the task.
 
+- **Account sharing.** Limits and usage groups follow Orca agent IDs. Two IDs can use the same underlying account. The selector cannot infer that relationship. Use one ID per shared budget or set conservative caps. Claude Agent Teams requires advisor isolation and has no separate usage reader here.
+- **Client discovery.** The installer checks paths. Confirm that your client lists the skill in a new session. Linking a skill does not establish worker compatibility.
 - **Runtime compatibility.** The helpers depend on Orca’s CLI and receipt format. An explicit setting that cannot be confirmed prevents acceptance. Client defaults leave the actual model and effort unspecified.
-- **Usage.** Only Codex and Claude Code have native token readers here. Other agents report `unknown`. Changes to Orca’s local databases or provider logs can also prevent measurement.
+- **Usage.** Only Codex and Claude Code have native token readers here. Client defaults require a confirmed effective model and matching records for measurement. Other agents report `unknown`. Changes to Orca’s local databases or provider logs can also prevent measurement.
 - **Review.** The coordinator must obtain the verdict from an independent reviewer and check the number of tests run. The digest verifies the Git changes, while the reviewer’s identity and the quality of the tests require separate checks.
 - **Connectivity.** A lost connection can leave a slot reserved until the coordinator verifies the dispatch outcome. Never start a replacement solely because the original worker went quiet.
