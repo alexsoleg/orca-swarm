@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -100,6 +101,26 @@ def fingerprint():
     return hashlib.sha256(head + diff).hexdigest()
 
 
+def cumulative(original, checkpoint, *, tree=False):
+    """Check a staged reconstruction against the last accepted milestone."""
+    head = git("rev-parse", "HEAD").decode().strip()
+    for oid, kind in ((original, "commit"), (checkpoint, "tree" if tree else "commit")):
+        require(len(oid) == len(head) and re.fullmatch(r"[0-9a-f]+", oid)
+                and git("cat-file", "-t", oid).decode().strip() == kind,
+                "expected a full " + kind + " ID")
+    require(head == original, "wrong original base")
+    if not tree:
+        ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", original, checkpoint])
+        require(ancestry.returncode == 0, "cannot verify checkpoint ancestry from original base")
+    digest = fingerprint()
+    # A nonempty diff can still be missing an entire earlier milestone.
+    require(git("write-tree") == git("rev-parse", checkpoint + "^{tree}"),
+            "staged tree differs from the accepted checkpoint")
+    require(not git("diff", "--no-ext-diff", "--no-textconv", "--name-only",
+                    "--ignore-submodules=none", "--"), "unstaged changes in reconstruction")
+    return digest
+
+
 def gate(verdict, reviewed, command):
     require(verdict == "PASS", "independent review did not pass")
     require(command, "missing acceptance command")
@@ -118,6 +139,10 @@ def main():
         start.add_argument(field)
     start.add_argument("--slot", type=int)
     modes.add_parser("fingerprint")
+    combined = modes.add_parser("cumulative", help="check the staged full project diff and print its fingerprint")
+    combined.add_argument("original", help="full starting commit ID")
+    combined.add_argument("checkpoint", help="full accepted commit ID, or tree ID with --tree")
+    combined.add_argument("--tree", action="store_true", help="compare with a saved uncommitted tree")
     modes.add_parser("isolate")
     modes.add_parser("release")
     check = modes.add_parser("gate")
@@ -132,6 +157,8 @@ def main():
         isolate(args.mode == "release")
     elif args.mode == "fingerprint":
         print(fingerprint())
+    elif args.mode == "cumulative":
+        print(cumulative(args.original, args.checkpoint, tree=args.tree))
     else:
         print("PASS", gate(args.verdict, args.reviewed, args.command))
 

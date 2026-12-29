@@ -1,13 +1,33 @@
 ---
 name: orca-swarm
 description: >-
-  Use for $orca-swarm, /orca-swarm or an Orca swarm request. Also use in Orca
+  Use for $orca-swarm, /orca-swarm or an Orca swarm request. Supports the
+  explicitly requested Orca Boost and Orca Teamwork modes. Also use in Orca
   for authorised implementation work with independent parallel tasks when
   routing across configured Orca agents, coordination across worktrees or
-  independent integration review would help. Skip simple or serial work.
+  independent integration review would help. Skip simple or serial work on automatic selection.
 ---
 
 # Orca Swarm
+
+## Select the workflow
+
+Keep the user's task and constraints when entering through a shortcut. Set D to
+the **physical directory of this root SKILL.md**, including through a symlink.
+Read only the selected guide. These modes use the same helpers and one chair.
+
+| Request | Action |
+|---|---|
+| Plain Orca Swarm, or eligible automatic use | Follow the parallel workflow below. |
+| `$orca-swarm boost` or `$orca-boost` | [Boost](references/boost.md) for a coupled problem. Challenge a candidate before accepting it. |
+| `$orca-swarm teamwork` or `$orca-teamwork` | [Teamwork](references/teamwork.md) for dependent milestones with evidence and handoffs. |
+
+Use the corresponding slash spelling in clients that support it. Never take
+over bare `/boost`, `/teamwork` or an incidental mention. The new modes require
+an explicit request and may use sequential assignments. They change only the
+parallelism criterion. For explanations, comparisons and plan-only requests,
+start no workers. With delegation forbidden, work directly within scope and
+disclose any independent checks that remain outstanding.
 
 For automatic selection, first check that delegation is allowed, Orca is running,
 there are at least two independently testable pieces, and a team would materially
@@ -18,6 +38,13 @@ existing authorisation for each destination and for sharing the task inputs.
 For a simple handoff or a named worker use Orca's own orchestration guide instead.
 
 The calling chat chairs one dedicated Orca Run and owns integration and reporting. Dispatched workers follow only their individual tasks. Never nest swarms. Use the user's language. Keep explanations, reviews and dry runs read-only unless changes are requested.
+
+Before assigning authors, plan for [reviewer selection](references/coordination.md#choose-a-reviewer).
+Repeat this check before each challenge, review or change of ownership.
+For Boost and Teamwork use the [private handoff](references/coordination.md#keep-a-private-handoff)
+between stages. Record pending review holds there in any mode.
+Give a brief reason for each assignment. Report actual settings,
+outcomes, rework and any limitations alongside usage.
 
 ## Choose a team
 

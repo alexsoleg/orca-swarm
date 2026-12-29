@@ -1,0 +1,6 @@
+interface:
+  display_name: "Orca Teamwork"
+  short_description: "Deliver a project in independently checked milestones"
+  default_prompt: "Use $orca-teamwork to agree on milestones, verify each one and check the complete result."
+policy:
+  allow_implicit_invocation: false

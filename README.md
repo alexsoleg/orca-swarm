@@ -6,6 +6,22 @@
 
 [Compare the tools](#which-tool-should-i-use) · [Install](#installation) · [Try it](#example-prompts) · [Choose agents](#choose-the-agents) · [Limitations](#limitations-and-test-coverage) · [Operator guide](SKILL.md)
 
+## Pick a workflow
+
+| What you need | Prompt | What the coordinator checks |
+|---|---|---|
+| Independent pieces | `$orca-swarm` (default) | Combine the work and test it together. |
+| One stubborn bug or disputed diagnosis | [`$orca-swarm boost`](references/boost.md) or `$orca-boost` | Challenge the first explanation with a counterexample. Retest any fix and review it independently. |
+| A project with dependencies | [`$orca-swarm teamwork`](references/teamwork.md) or `$orca-teamwork` | Verify each milestone before the next, then test the whole project from the original baseline. |
+
+Request Boost and Teamwork explicitly. Only Swarm is intended for automatic
+selection. The shortcut metadata disables implicit invocation in Codex.
+The two optional workflows adapt
+[Antigravity Boost](https://antigravity.google/docs/boost/) and
+[Teamwork](https://antigravity.google/docs/teamwork/) to Orca. All three share
+one coordinator, the same profiles and the same launch and verification tools.
+The coordinator follows the linked instructions. Orca itself needs no new commands.
+
 ## Which tool should I use?
 
 **Orca Swarm can combine agents from different providers in the same run.** The coordinator can choose which agent handles each task. The supplied profile pairs OpenAI Codex with Anthropic Claude Code. You can configure other agents enabled on your Orca host. Antigravity Swarm can mix models within its own picker.
@@ -65,6 +81,31 @@ From the repository root, link the skill to your clients. The paths below are fo
 )
 ```
 
+Both modes already work through the main skill. For optional shortcuts,
+run this from the same checkout. Keep the shortcut folders in place so their
+relative paths resolve. Use only the client directories you chose above.
+
+```sh
+(
+  set -e
+  for root in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills"; do
+    if ! test "$root/orca-swarm" -ef "$PWD"; then
+      printf 'No matching orca-swarm in %s, skipping\n' "$root"
+      continue
+    fi
+    for name in orca-boost orca-teamwork; do
+      test -f "$PWD/shortcuts/$name/SKILL.md" || exit 1
+      if test -e "$root/$name" || test -L "$root/$name"; then
+        printf 'Skipping existing path %s\n' "$root/$name"
+      else
+        ln -s "$PWD/shortcuts/$name" "$root/$name"
+        printf 'Linked %s\n' "$root/$name"
+      fi
+    done
+  done
+)
+```
+
 Install the helpers on each paired host you plan to use. To uninstall, remove only the symlinks you created after checking where they point.
 
 Open a new chat inside Orca. Invoke `$orca-swarm` in Codex or `/orca-swarm` in Claude Code. Clients that support automatic skill selection can also pick it for authorised parallel work. Linking the skill in Antigravity makes the instructions available there. Running the workflow still requires Orca.
@@ -87,9 +128,25 @@ Four is a ceiling. In this example, two agents can build the importers in parall
 - **Two machines** — “Use up to two local workers and two on the paired server. Defer tasks if quota runs low. Run the full test suite after integration.”
 - **Let the coordinator choose** — “Use the agents in my profile. Decide who should implement each part and who should review it. Explain your choices before starting.”
 
-For a short question or dependent edits, one agent is usually enough. Choosing the skill never grants access to another provider or machine.
+- **Boost** — “`$orca-boost` Find why the export loses a cent in one locale. Try to disprove the first diagnosis. Do not edit files.”
+- **Teamwork** — “`$orca-teamwork` Migrate the reader, then the writer. Check old and new files at each step and run a complete round trip.”
 
-## How a run works
+For a short question or a straightforward edit, one agent is usually enough. Choosing the skill never grants access to another provider or machine.
+
+**Review policy.** Prefer a different model provider from all the authors.
+If only the same provider is available, the coordinator warns you and uses
+a fresh session. Ask for “a different provider required” to wait when that
+cannot be verified. [Reviewer selection](references/coordination.md) also
+explains how the coordinator records the reason for an assignment, actual
+settings, rework and what to resume after an interruption.
+
+**Planning example.** For the same two independent changes, Swarm can use
+two authors and one combined review. If the second change depends on the
+first, Teamwork can use two authors, two milestone reviews and a final
+review. Boost on a single fix can take an author, a challenger and a final
+reviewer. These are task counts before repairs. They do not predict cost.
+
+## How a parallel run works
 
 1. **Agree on the contract.** The coordinator records the baseline commit, existing changes, file ownership and acceptance tests.
 2. **Size the team.** The selector checks available models and quota. Tasks without a free slot wait for the next round.
@@ -172,6 +229,15 @@ The usage readers inspect local Orca databases and the relevant Codex or Claude 
 Cover illustration generated with ImageGen.
 
 ## Limitations and test coverage
+
+Tests cover simulated assignments, review deferral and local Git reconstruction
+with and without commits. Walkthroughs cover read-only diagnoses and interrupted
+reviews. The existing selector has also been checked in dry runs.
+Full live runs of the two new modes and discovery in every client remain
+unverified. The table covers the underlying workflow. Milestone decisions,
+private handoffs and provider checks depend on the coordinator. There is no
+automatic account binding, subscription-wide activity count, pacing based
+on projected usage or automatic transfer to another Run.
 
 🟢 **Live worker** · 🟡 **Dry run only** · ⚪ **Simulated only**
 
