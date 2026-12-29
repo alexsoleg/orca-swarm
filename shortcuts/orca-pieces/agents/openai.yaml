@@ -1,0 +1,6 @@
+interface:
+  display_name: "Orca Pieces"
+  short_description: "Check texts and calculations outside Git (experimental)"
+  default_prompt: "Use $orca-pieces to check the quotations in this report against their sources and review the final document."
+policy:
+  allow_implicit_invocation: false

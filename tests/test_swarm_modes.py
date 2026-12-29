@@ -24,7 +24,7 @@ class Modes(unittest.TestCase):
         self.root = Path(tmp.name)
 
     def test_shortcuts_share_one_skill_through_client_links(self):
-        for mode in ("boost", "teamwork"):
+        for mode in ("boost", "teamwork", "pieces"):
             name = "orca-" + mode
             link = self.root / name
             link.symlink_to(D / "shortcuts" / name, target_is_directory=True)

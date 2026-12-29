@@ -2,7 +2,7 @@
 
 <h1 align="center">Orca Swarm, Boost &amp; Teamwork</h1>
 
-**Three ways to coordinate agents across providers in Orca.** Use Swarm to work in parallel, Boost to challenge a diagnosis or fix, and Teamwork to deliver a project in verified milestones.
+**Coordinate agents across providers in Orca.** Use Swarm for independent code changes, Boost to challenge a diagnosis or fix, Teamwork for dependent milestones and [Pieces](references/pieces.md) (experimental) for texts, calculations and reviews outside Git.
 
 [Pick a workflow](#pick-a-workflow) · [Compare the tools](#which-tool-should-i-use) · [Install](#installation) · [Try it](#example-prompts) · [Choose agents](#choose-the-agents) · [Limitations](#limitations-and-test-coverage) · [Operator guide](SKILL.md)
 
@@ -13,14 +13,16 @@
 | Independent pieces | `$orca-swarm` (default) | Combine the work and test it together. |
 | One stubborn bug or disputed diagnosis | [`$orca-swarm boost`](references/boost.md) or `$orca-boost` | Challenge the first explanation with a counterexample. Retest any fix and review it independently. |
 | A project with dependencies | [`$orca-swarm teamwork`](references/teamwork.md) or `$orca-teamwork` | Verify each milestone before the next, then test the whole project from the original baseline. |
+| Work outside Git (experimental) | [`$orca-swarm pieces`](references/pieces.md) or `$orca-pieces` | Check each output against its sources and have a fresh reader review the exact deliverable. |
 
-Request Boost and Teamwork explicitly. Only Swarm is intended for automatic
-selection. The shortcut metadata disables implicit invocation in Codex.
-The two optional workflows adapt
-[Antigravity Boost](https://antigravity.google/docs/boost/) and
-[Teamwork](https://antigravity.google/docs/teamwork/) to Orca. All three share
-one coordinator, the same profiles and the same launch and verification tools.
-The coordinator follows the linked instructions. Orca itself needs no new commands.
+Request Boost, Teamwork and Pieces explicitly. Only Swarm is intended for
+automatic selection. The shortcut metadata disables implicit invocation in Codex.
+Boost and Teamwork adapt [Antigravity Boost](https://antigravity.google/docs/boost/)
+and [Teamwork](https://antigravity.google/docs/teamwork/) to Orca.
+Pieces uses Orca’s native folder assignments and file hashes. Its coordinator
+applies limits manually, normally four workers including readers, two per
+provider. The Git workflow, selector and board described below apply to
+Swarm, Boost and Teamwork.
 
 ## Which tool should I use?
 
@@ -53,7 +55,7 @@ See the [Orca Orchestration guide](https://github.com/stablyai/orca/blob/8c9aa9c
 
 ## Installation
 
-The coordinator needs macOS or Linux, Git, Python 3.9 or later and a running [Orca](https://github.com/stablyai/orca) session. Sign in to the providers you want to use. Never put credentials in the agent profile. Make sure Orca’s native `orca-cli` and `orchestration` guides are available.
+The coordinator needs macOS or Linux, Git for the code workflows, Python 3.9 or later and a running [Orca](https://github.com/stablyai/orca) session. Sign in to the providers you want to use. Never put credentials in the agent profile. Make sure Orca’s native `orca-cli` and `orchestration` guides are available.
 
 For Claude Code and Claude Agent Teams, verify `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` in each selected worktree before passing `--claude-isolated`. Otherwise the selector skips Claude. If you prepare a worktree with `verify.py isolate`, launch one task at a time with `--existing`. See [worktree setup](SKILL.md#placement).
 
@@ -81,7 +83,7 @@ From the repository root, link the skill to your clients. The paths below are fo
 )
 ```
 
-Both modes already work through the main skill. For optional shortcuts,
+All modes work through the main skill. For optional shortcuts,
 run this from the same checkout. Keep the shortcut folders in place so their
 relative paths resolve. Use only the client directories you chose above.
 
@@ -93,7 +95,7 @@ relative paths resolve. Use only the client directories you chose above.
       printf 'No matching orca-swarm in %s, skipping\n' "$root"
       continue
     fi
-    for name in orca-boost orca-teamwork; do
+    for name in orca-boost orca-teamwork orca-pieces; do
       test -f "$PWD/shortcuts/$name/SKILL.md" || exit 1
       if test -e "$root/$name" || test -L "$root/$name"; then
         printf 'Skipping existing path %s\n' "$root/$name"
@@ -233,8 +235,9 @@ Cover illustration generated with ImageGen.
 Tests cover simulated assignments, review deferral and local Git reconstruction
 with and without commits. Walkthroughs cover read-only diagnoses and interrupted
 reviews. The existing selector has also been checked in dry runs.
-Full live runs of the two new modes and discovery in every client remain
-unverified. The table covers the underlying workflow. Milestone decisions,
+Full live runs of Boost and Teamwork and discovery in every client remain
+unverified. See [Pieces trials and open questions](references/pieces.md#what-has-been-tried)
+for the separate folder workflow. The table covers the underlying Git workflow. Milestone decisions,
 private handoffs and provider checks depend on the coordinator. There is no
 automatic account binding, subscription-wide activity count, pacing based
 on projected usage or automatic transfer to another Run.

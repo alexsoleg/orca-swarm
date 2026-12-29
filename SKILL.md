@@ -2,7 +2,7 @@
 name: orca-swarm
 description: >-
   Use for $orca-swarm, /orca-swarm or an Orca swarm request. Supports the
-  explicitly requested Orca Boost and Orca Teamwork modes. Also use in Orca
+  explicitly requested Orca Boost, Orca Teamwork and Orca Pieces modes. Also use in Orca
   for authorised implementation work with independent parallel tasks when
   routing across configured Orca agents, coordination across worktrees or
   independent integration review would help. Skip simple or serial work on automatic selection.
@@ -14,18 +14,20 @@ description: >-
 
 Keep the user's task and constraints when entering through a shortcut. Set D to
 the **physical directory of this root SKILL.md**, including through a symlink.
-Read only the selected guide. These modes use the same helpers and one chair.
+Read only the selected guide. Keep one chair.
 
 | Request | Action |
 |---|---|
 | Plain Orca Swarm, or eligible automatic use | Follow the parallel workflow below. |
 | `$orca-swarm boost` or `$orca-boost` | [Boost](references/boost.md) for a coupled problem. Challenge a candidate before accepting it. |
 | `$orca-swarm teamwork` or `$orca-teamwork` | [Teamwork](references/teamwork.md) for dependent milestones with evidence and handoffs. |
+| `$orca-swarm pieces` or `$orca-pieces` | [Pieces](references/pieces.md) (experimental) for checked texts, calculations and reviews outside Git. |
 
 Use the corresponding slash spelling in clients that support it. Never take
-over bare `/boost`, `/teamwork` or an incidental mention. The new modes require
-an explicit request and may use sequential assignments. They change only the
-parallelism criterion. For explanations, comparisons and plan-only requests,
+over bare `/boost`, `/teamwork`, `/pieces` or an incidental mention. Only Swarm
+can be selected automatically. Boost and Teamwork require an explicit request
+and may use sequential assignments. They change only the parallelism criterion.
+For explanations, comparisons and plan-only requests,
 start no workers. With delegation forbidden, work directly within scope and
 disclose any independent checks that remain outstanding.
 
@@ -38,6 +40,9 @@ existing authorisation for each destination and for sharing the task inputs.
 For a simple handoff or a named worker use Orca's own orchestration guide instead.
 
 The calling chat chairs one dedicated Orca Run and owns integration and reporting. Dispatched workers follow only their individual tasks. Never nest swarms. Use the user's language. Keep explanations, reviews and dry runs read-only unless changes are requested.
+
+**Only when Pieces is explicitly requested**, continue in the [Pieces guide](references/pieces.md)
+and stop reading here. It uses native folder dispatches and file hashes.
 
 Before assigning authors, plan for [reviewer selection](references/coordination.md#choose-a-reviewer).
 Repeat this check before each challenge, review or change of ownership.
