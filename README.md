@@ -1,10 +1,10 @@
-![Orca Swarm — three orcas following converging paths through the ocean](assets/orca-swarm.webp)
+![Orca — Swarm, Boost and Teamwork. Three orcas follow coloured currents.](assets/orca-swarm.webp)
 
-<h1 align="center">Orca Swarm</h1>
+<h1 align="center">Orca Swarm, Boost &amp; Teamwork</h1>
 
-**Run a team of Orca agents across providers and test their changes together.** Orca Swarm uses Orca’s native commands to assign work, relay decisions and request an independent review. It sizes the team using independent tasks, available quota and concurrency limits.
+**Three ways to coordinate agents across providers in Orca.** Use Swarm to work in parallel, Boost to challenge a diagnosis or fix, and Teamwork to deliver a project in verified milestones.
 
-[Compare the tools](#which-tool-should-i-use) · [Install](#installation) · [Try it](#example-prompts) · [Choose agents](#choose-the-agents) · [Limitations](#limitations-and-test-coverage) · [Operator guide](SKILL.md)
+[Pick a workflow](#pick-a-workflow) · [Compare the tools](#which-tool-should-i-use) · [Install](#installation) · [Try it](#example-prompts) · [Choose agents](#choose-the-agents) · [Limitations](#limitations-and-test-coverage) · [Operator guide](SKILL.md)
 
 ## Pick a workflow
 
