@@ -51,11 +51,14 @@ Never rebind unrelated work.
 
 ## Dispatch and check
 
-5. **Choose the worker.** Use the chair’s sub-agents for its own short pieces
-   where allowed. Use native Orca workers for other assignments, independent
-   reviews and anything likely to exceed an hour. Give each the approved
-   folder, limits, checks, checkpoint location and no delegation. Announce
-   significant starts immediately. For long calculations set up step 11 now.
+5. **Choose the worker.** Where allowed, use the chair’s sub-agents for its
+   own short pieces. Never use one for independent review. A sub-agent can
+   inherit another reader’s findings from the chair’s context before it starts.
+   Launch a fresh native Orca worker for each independent reading. Also use
+   native workers for other assignments and work likely to exceed an hour.
+   Give each worker its approved folder, limits, checks and checkpoint location.
+   Forbid further delegation. Announce significant starts immediately.
+   For long calculations set up step 11 now.
 6. **Check the brief first.** Each worker compares instructions with sources,
    reports every contradiction and pauses affected work. The chair can be wrong.
    Resolve against evidence or ask the user. Correct every affected brief,
@@ -69,13 +72,20 @@ Never rebind unrelated work.
    failure stop that worker and escalate to a stronger authorised model or
    the user. Never retry an irreversible action as a repair.
 9. **Review the delivery.** Freeze the exact file with SHA-256 or record a
-   manifest of every delivered path and digest. A fresh read-only reviewer
-   checks the complete result against the inputs, including the rendered figure,
-   installed text or assembled package. Prefer a different provider from all
-   authors. If only the same provider is available, warn before using a fresh
-   session. If the user requires another provider, wait for a verified one.
-   Record the verdict, evidence and digest. Recheck originals and delivered
-   bytes. Any change voids acceptance and requires new checks and review.
+   manifest of every delivered path and digest. Before a series of reviews,
+   [test each reader model](#before-a-series-of-reviews). For each verdict,
+   start a fresh native Orca worker with read-only access. Never assign this
+   role to a sub-agent of the chair. Give the worker only the approved
+   sources, criteria and frozen deliverable. Withhold
+   other readers’ findings until it reports. If it has already seen them,
+   discard that reading and start a fresh worker with isolated inputs.
+   Have it inspect the complete result as delivered, including the rendered
+   figure, installed text or assembled package. Prefer a different provider
+   from all authors. If only the same provider is available, warn before
+   starting the fresh native worker. If the user requires another provider,
+   wait for a verified one. Record the verdict, evidence and digest.
+   Recheck originals and delivered bytes. Any change voids acceptance and
+   requires new checks and review.
 10. **Report in two lines.** State the outcome and location, then who checked
     it and any unresolved limits. Base every claim on reviewed evidence.
 11. **Watch long calculations.** Use a scheduler or program to flag overdue
@@ -87,6 +97,19 @@ assigned paths or on repeated log reading without saved progress. Use Orca’s
 recovery guide to verify a stop. Silence proves nothing. After a provider
 refusal, investigate why and verify permission to share the files before
 considering another provider.
+
+## Before a series of reviews
+
+Plant realistic errors in a separate test copy and include a clean example.
+Give the intended reader model both examples without revealing the answer key
+or identifying the clean one. Record missed errors and false alarms. For
+claims linked by “so”, check which premise actually supports the conclusion,
+even when both statements are true.
+
+For each type of error the reader missed, add a targeted check or use a
+reader tested on that error type. Repeat the trial for each new model.
+Never treat one model’s success as evidence for another. Start fresh native
+workers for the actual reviews.
 
 ## Native dispatch in a folder
 
@@ -107,7 +130,7 @@ receipt’s recovery instructions on uncertainty. End the chair’s turn when
 there is nothing else to do. Handle `worker_done`, questions and escalations
 on delivery. A worker asks and ends its turn. The chair replies by message ID.
 For a related follow-up use the owned dispatch, checking whether context was
-retained. Always start a fresh session for independent review.
+retained. For independent review always use a new `worker-start` dispatch.
 
 ```sh
 # Worker
@@ -132,8 +155,21 @@ unknown. Do not infer savings.
 - A program matched 18 of 18 worker quotations to their sources. A fresh
   reader identified 20 ambiguities in a guide before use. A worker spotted
   a sign error in the chair’s brief, motivating step 6.
+- A sub-agent asked to read blind reported that another reader’s findings
+  were already in its starting context. This prompted the isolation rule
+  in steps 5 and 9.
+- One rewrite contained four planted changes of meaning. A condition moved to the
+  wrong quantity, a cause was invented, “may” disappeared and “so” linked a
+  true conclusion to the wrong premise. A second text was clean. No reader
+  flagged the clean text. Four readers from one provider, using a mid-tier
+  model and a stronger model, each found the first three errors and missed
+  the wrong premise. The strongest model from another provider found all four.
+  One altered text and one run per reader give an indication only. They
+  cannot establish detection rates or rank providers.
+- On the same reading, the same mid-tier model found the same three errors
+  as a native worker and as a sub-agent. The token counters measured different
+  quantities. These trials establish no time or token savings.
 
-Still untested are a worker question after the chair’s turn ends, the same
-piece under equivalent worker and sub-agent conditions, readers facing planted
-errors, deliberate interruption and transfer of a task longer than two hours,
-and any time or token savings.
+Two scenarios remain untested. Can a worker’s question wake the chair after
+the chair’s turn ends? Can another worker resume a task deliberately stopped
+after more than two hours?
