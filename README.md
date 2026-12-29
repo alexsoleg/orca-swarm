@@ -8,6 +8,8 @@
 
 ## Pick a workflow
 
+![Swarm combines parallel work. Boost challenges a fix. Teamwork verifies successive milestones. Pieces checks work against its sources.](assets/workflows.webp)
+
 | What you need | Prompt | What the coordinator checks |
 |---|---|---|
 | Independent pieces | `$orca-swarm` (default) | Combine the work and test it together. |
@@ -23,6 +25,19 @@ Pieces uses Orca’s native folder assignments and file hashes. Its coordinator
 applies limits manually, normally four workers including readers, two per
 provider. The Git workflow, selector and board described below apply to
 Swarm, Boost and Teamwork.
+
+## Research with Pieces and Council of Sages
+
+**Does your conclusion survive a change in how you count the data?** A model
+can win when every simulation frame has equal weight and lose when every
+material has equal weight. The [worked example](https://github.com/alexsoleg/research-cycle#which-model-is-better)
+reproduces the reversal in ten lines of Python.
+
+1. Ask [Council of Sages](https://github.com/alexsoleg/council-of-sages) to challenge the comparison before looking at results. Decide which question the experiment should answer.
+2. Ask [Pieces](references/pieces.md) to recompute the two averages and have a fresh reader check the table, units and wording against the source.
+3. Give a new Council the evidence and limitations. Ask which claim survives and what would falsify it.
+
+[Research Cycle](https://github.com/alexsoleg/research-cycle) connects these stages in a separate experimental skill. For a full run, request both `$research-cycle` and `$orca-swarm pieces`.
 
 ## Which tool should I use?
 
@@ -222,16 +237,23 @@ For metered agents the selector reserves 20 percentage points of quota, plus 10 
 
 ## Results and privacy
 
-Each run has a private directory outside the project. It holds `board.md` for progress and decisions, `usage.json` for token counts, and receipts for assignments and messages. Keep this directory and your host configuration private.
+Each Git workflow has a private directory outside the project. It holds `board.md` for progress and decisions, `usage.json` for token counts, and receipts for assignments and messages. Keep this directory and your host configuration private.
 
 Input totals include cache reads and writes. Output totals include reasoning tokens. The report excludes the coordinator and work that cannot be attributed to an agent. Missing evidence is labelled partial or unknown. The totals do not establish a billing amount.
 
 The usage readers inspect local Orca databases and the relevant Codex or Claude session logs. Run directories can contain full task briefs and message text. Keep them out of Git and remove them when recovery and audit records are no longer needed.
 
-Cover illustration generated with ImageGen.
+For **Pieces**, opt in on each coordinator with `python3 -B metrics.py enable`
+from this clone. Use `python3 -B metrics.py report` to see acceptance, elapsed
+time, corrections and worker token coverage. The [local measurement guide](references/metrics.md)
+explains quality checks, comparison pairs and how to disable recording.
+Ordinary runs alone cannot establish time or token savings.
+
+Illustrations generated with ImageGen.
 
 ## Limitations and test coverage
 
+Synthetic tests cover local measurement, incomplete counts and matched comparisons.
 Tests cover simulated assignments, review deferral and local Git reconstruction
 with and without commits. Walkthroughs cover read-only diagnoses and interrupted
 reviews. The existing selector has also been checked in dry runs.

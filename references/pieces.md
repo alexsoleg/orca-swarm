@@ -14,6 +14,15 @@ approved profile and limits manually. Use one private record outside the
 working folder (`umask 077`) and one matching Orca Run for native workers.
 Never rebind unrelated work.
 
+## Measure when enabled
+
+For each real run that permits local observations, follow the [measurement
+guide](metrics.md#coordinator-procedure). Set `D` to the installed Orca Swarm
+folder. Before planning run `python3 -B "$D/metrics.py" start --kind "$KIND" --shape "$SHAPE"`
+with the actual categories and add `--scope study` for part of a larger study.
+If disabled, skip tracking. Otherwise retain the returned key privately and
+reuse it on resume. Never measure a preview or start duplicate work.
+
 ## Prepare each piece
 
 1. **List it.** Only the chair edits the list. Keep one row per piece with
@@ -71,7 +80,8 @@ Never rebind unrelated work.
    return a failed check once to the same worker with evidence. After a second
    failure stop that worker and escalate to a stronger authorised model or
    the user. Never retry an irreversible action as a repair.
-9. **Review the delivery.** Freeze the exact file with SHA-256 or record a
+9. **Review the delivery.** If tracking, mark the first assembled candidate once
+   with `python3 -B "$D/metrics.py" candidate "$KEY"`. Freeze the exact file with SHA-256 or record a
    manifest of every delivered path and digest. Before a series of reviews,
    [test each reader model](#before-a-series-of-reviews). For each verdict,
    start a fresh native Orca worker with read-only access. Never assign this
@@ -145,7 +155,9 @@ ORCA orchestration send --to "dispatch:$DISPATCH_ID" --type handoff \
 After settlement, where authorised, run
 `python3 -B "$D/usage.py" --follow-ups "$RECEIPT"` for supported receipts on
 the execution host. Record unsupported, incomplete or unmeasured usage as
-unknown. Do not infer savings.
+unknown. If tracking, [finish the observation](metrics.md#coordinator-procedure)
+with elapsed time, verified issues, rework cycles and dispatch coverage even
+for failed or stopped runs. Keep incomplete work open. Do not infer savings.
 
 ## What has been tried
 
