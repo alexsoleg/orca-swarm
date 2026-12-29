@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -25,6 +26,9 @@ class Profiles(unittest.TestCase):
         home = patch.object(Path, "home", return_value=Path(self.home.name))
         home.start()
         self.addCleanup(home.stop)
+        wsl = patch.dict(os.environ, WSL_DISTRO_NAME="")  # Keep the desktop quota bridge out.
+        wsl.start()
+        self.addCleanup(wsl.stop)
         self.file = Path.home() / ".config/orca-swarm/config.json"
         self.file.parent.mkdir(parents=True)
         self.data = {"agents": {"editor-x": slots(), "reviewer": slots(code={}, review={})}}
@@ -34,6 +38,7 @@ class Profiles(unittest.TestCase):
         self.calls = []
         self.board = Mock()
         self.board.snapshot.return_value = {"members": {}}
+        self.account_error = ValueError("unavailable")
 
     def write(self):
         self.file.write_text(json.dumps(self.data))
@@ -45,7 +50,7 @@ class Profiles(unittest.TestCase):
         if args[:2] == ("agent", "models"):
             return dict(agent=args[3], models=self.catalog)
         if args[:2] == ("account", "list"):
-            raise ValueError("unavailable")
+            raise self.account_error
         raise AssertionError(args)
 
     def plan(self, *args, role="code"):
@@ -125,6 +130,35 @@ class Profiles(unittest.TestCase):
         self.assertEqual([w["agent"] for w in plan["workers"]], ["editor-x"])
         self.assertEqual(plan["deferredTasks"], ["a"])
         self.assertIn("reviewer", plan["skipped"])
+
+    def test_desktop_bridge_only_for_desktop_managed_accounts(self):
+        self.data["agents"]["reviewer"]["quota"] = "metered"
+        self.write()
+        bridge = Mock(limits=Mock(return_value={}))
+        for error, used in ((routes.OrcaError("x", "accounts_managed_by_desktop"), True),
+                            (routes.OrcaError("x", "other"), False), (routes.OrcaError("x"), False),
+                            (ValueError("x"), False)):
+            bridge.limits.reset_mock()
+            self.account_error = error
+            with self.subTest(error=error, code=getattr(error, "code", None)), \
+                    patch.dict(sys.modules, wsl_quota=bridge):
+                plan = self.plan("--assign", "a=reviewer")
+                self.assertIn("reviewer", plan["skipped"])
+                self.assertEqual(bridge.limits.call_args_list, [unittest.mock.call(["reviewer"])] if used else [])
+
+    def test_orca_error_keeps_only_the_cli_error_code(self):
+        def run(stdout, returncode=1):
+            proc = Mock(stdout=stdout, returncode=returncode)
+            with patch.object(routes.subprocess, "run", return_value=proc), self.assertRaises(routes.OrcaError) as caught:
+                routes.orca("account", "list")
+            self.assertNotIn("Settings", str(caught.exception))
+            return caught.exception.code
+        body = dict(ok=False, error=dict(code="accounts_managed_by_desktop", message="Settings"))
+        self.assertEqual(run(json.dumps(body)), "accounts_managed_by_desktop")
+        for stdout in ("", "[]", json.dumps(dict(ok=False)), json.dumps(dict(ok=False, error="x")),
+                       json.dumps(dict(ok=False, error=dict(code=3)))):
+            with self.subTest(stdout=stdout):
+                self.assertIsNone(run(stdout))
 
     def test_invalid_profiles(self):
         for data in ({}, {"--apply": slots()}, {"claude": slots()}, {"codex": slots()},

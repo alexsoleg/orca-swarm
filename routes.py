@@ -22,18 +22,28 @@ CLAUDE_CLIENTS = ("claude", "claude-agent-teams")
 PROVIDERS = tuple(DEFAULTS["agents"])  # v1 compatibility, never the active allowlist
 
 
+class OrcaError(ValueError):
+    """Orca failed. `code` is the CLI's machine-readable error code, if it gave one."""
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code if isinstance(code, str) else None
+
+
 def orca(*args):
     exe = os.environ.get("ORCA_CLI_COMMAND") or ("orca-dev" if os.environ.get("ORCA_DEV_REPO_ROOT")
           else "orca-ide" if sys.platform.startswith("linux") else "orca")
+    code = None
     try:
         proc = subprocess.run([exe, *args, "--json"], text=True, encoding="utf-8", capture_output=True, timeout=40)
         data = json.loads(proc.stdout)
         if proc.returncode or data.get("ok") is not True:
+            error = data.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
             raise ValueError
         return data["result"]
     except (OSError, ValueError, KeyError, AttributeError, subprocess.TimeoutExpired) as exc:
         # Never echo the account response or stderr (may include unrelated account data).
-        raise ValueError("Orca unavailable or invalid response: " + " ".join(args[:2])) from exc
+        raise OrcaError("Orca unavailable or invalid response: " + " ".join(args[:2]), code) from exc
 
 
 def latest(catalog, agent, family, effort):
@@ -459,9 +469,13 @@ def main():
             limits = orca("account", "list")["rateLimits"]
             if not isinstance(limits, dict):
                 limits = {}
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError) as exc:
             # Metered agents fail closed. Explicitly slot-limited workers remain independent.
             limits = {}
+            if getattr(exc, "code", None) == "accounts_managed_by_desktop":
+                # On WSL the Windows desktop app owns the accounts, so ask it for confirmed readings.
+                import wsl_quota
+                limits = wsl_quota.limits([p for p in providers if configured[p]["quota"] == "metered"])
     members = {}
     if args.board:
         import board
