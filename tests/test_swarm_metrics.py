@@ -57,6 +57,16 @@ class Metrics(unittest.TestCase):
         self.assertEqual(group["observedWorkerTokens"], {})
         self.assertFalse(self.call("report")["comparisons"])
 
+    def test_read_only_snapshot(self):
+        self.call("enable")
+        self.start()
+        lock = self.db.parent / ".lock"
+        lock.unlink()
+        with patch.object(metrics.board, "atomic", side_effect=AssertionError):
+            self.assertEqual(self.call("status"), "enabled")
+            self.assertEqual(self.call("report")["runs"], 1)
+        self.assertFalse(lock.exists())
+
     def test_local_git_and_permissions(self):
         (self.root / ".git").mkdir()
         with self.assertRaises(ValueError):

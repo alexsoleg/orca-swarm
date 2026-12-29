@@ -9,7 +9,10 @@ Routine runs can help answer the first two. A saving needs a comparison.
 From the installed Orca Swarm folder, run `python3 -B metrics.py enable` on
 each coordinating computer that should keep observations. Use `status`,
 `report` or `disable` in place of `enable`. Recording is off by default.
-Disabling preserves existing observations and stops updates. The coordinator
+Disabling preserves existing observations and stops updates. The read-only
+commands `status` and `report` need no write access. For updates in a sandbox,
+use the client's normal permission flow for the private directory. If access
+is denied, report the gap and do not relocate observations into the project. The coordinator
 follows this procedure during authorised work. There is no background hook.
 
 The local file `~/.local/state/orca-swarm/pieces-metrics/runs.json` holds

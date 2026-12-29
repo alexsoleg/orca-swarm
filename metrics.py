@@ -170,16 +170,25 @@ def run(argv=None):
     if args.action == "enable":
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     board.private(root)
-    with (root / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else dict(enabled=False, runs={})
+
+    def snapshot():
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else dict(enabled=False, runs={})
+
+    # Writers replace the whole file atomically. Readers need no writable lock.
+    if args.action in ("status", "report"):
+        doc = snapshot()
         if args.action == "report":
             return report(doc["runs"])
+        return "enabled" if doc["enabled"] else "disabled"
+
+    with (root / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        doc = snapshot()
         if args.action in ("enable", "disable"):
             doc["enabled"] = args.action == "enable"
             result = "enabled" if doc["enabled"] else "disabled"
-        elif not doc["enabled"] or args.action == "status":
-            return "enabled" if doc["enabled"] else "disabled"
+        elif not doc["enabled"]:
+            return "disabled"
         else:
             result = update(doc["runs"], args, time.time())
         board.atomic(path, json.dumps(doc, sort_keys=True) + "\n")
