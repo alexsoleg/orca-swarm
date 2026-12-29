@@ -1,6 +1,6 @@
-![Orca — Swarm, Boost and Teamwork. Three orcas follow coloured currents.](assets/orca-swarm.webp)
+![Orca — Swarm, Boost, Teamwork and Pieces. Four orcas follow coloured currents.](assets/orca-swarm.webp)
 
-<h1 align="center">Orca Swarm, Boost &amp; Teamwork</h1>
+<h1 align="center">Orca Swarm, Boost, Teamwork &amp; Pieces</h1>
 
 **Coordinate agents across providers in Orca.** Use Swarm for independent code changes, Boost to challenge a diagnosis or fix, Teamwork for dependent milestones and [Pieces](references/pieces.md) (experimental) for texts, calculations and reviews outside Git.
 
